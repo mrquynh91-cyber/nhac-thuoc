@@ -321,6 +321,7 @@ fun MedLensApp(vm: MedLensViewModel = viewModel()) {
                     onSelectProfile = { vm.selectProfile(it) },
                     onSaveProfile = { vm.saveProfile(it) },
                     onSaveBhytImage = { prof, uri -> vm.saveBhytImage(prof, uri) },
+                    onSyncProfilesFromRecords = { vm.syncAllProfilesFromScannedRecords() },
                     onOpenRecord = { vm.openRecordDetail(it) },
                     onLoadSampleLabWithTrend = { vm.loadSampleLabWithTrend() },
                     onOpenSettings = { showSettingsScreen = true }

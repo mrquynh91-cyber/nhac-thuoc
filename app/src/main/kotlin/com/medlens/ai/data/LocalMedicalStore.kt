@@ -78,8 +78,15 @@ class LocalMedicalStore(private val context: Context) {
                 deletedReminderIds.clear()
                 deletedReminderIds.putAll(snapshot.deletedReminderIds)
 
-                _profiles.value = snapshot.profiles.ifEmpty { FamilyProfile.defaultProfiles() }
-                _records.value = snapshot.records.sortedByDescending { it.createdAt }
+                val initialProfiles = snapshot.profiles.ifEmpty { FamilyProfile.defaultProfiles() }
+                val initialRecords = snapshot.records.sortedByDescending { it.createdAt }
+                val backfill = FamilyProfile.backfillProfilesFromRecords(
+                    profiles = initialProfiles,
+                    records = initialRecords,
+                    overwriteExisting = false
+                )
+                _profiles.value = backfill.profiles
+                _records.value = backfill.records
                 val (dedupedReminders, droppedIds) = deduplicateReminders(snapshot.reminders)
                 val now = System.currentTimeMillis()
                 droppedIds.forEach { deletedReminderIds[it] = now }
@@ -92,10 +99,13 @@ class LocalMedicalStore(private val context: Context) {
                     snapshot.hospitals.sortedByDescending { it.updatedAt }
                 } else {
                     // Seed directory from any already-scanned records that have facilityName
-                    seedHospitalsFromRecords(snapshot.records)
+                    seedHospitalsFromRecords(backfill.records)
                 }
                 _hospitals.value = loadedHospitals
-                if (droppedIds.isNotEmpty() || (snapshot.hospitals.isEmpty() && loadedHospitals.isNotEmpty())) {
+                if (droppedIds.isNotEmpty() ||
+                    backfill.hasChanges ||
+                    (snapshot.hospitals.isEmpty() && loadedHospitals.isNotEmpty())
+                ) {
                     persistToDisk()
                 }
             }
@@ -248,6 +258,22 @@ class LocalMedicalStore(private val context: Context) {
             }
             _profiles.value = updated
             persistToDisk()
+        }
+    }
+
+    fun syncProfilesFromScannedRecords(overwriteExisting: Boolean = true): FamilyProfile.Companion.BackfillProfilesResult {
+        synchronized(lock) {
+            val result = FamilyProfile.backfillProfilesFromRecords(
+                profiles = _profiles.value,
+                records = _records.value,
+                overwriteExisting = overwriteExisting
+            )
+            if (result.hasChanges) {
+                _profiles.value = result.profiles
+                _records.value = result.records
+                persistToDisk()
+            }
+            return result
         }
     }
 
@@ -703,8 +729,15 @@ class LocalMedicalStore(private val context: Context) {
                 }
             }
 
-            _profiles.value = profileMap.values.toList().ifEmpty { FamilyProfile.defaultProfiles() }
-            _records.value = recordMap.values.sortedByDescending { it.createdAt }
+            val mergedProfiles = profileMap.values.toList().ifEmpty { FamilyProfile.defaultProfiles() }
+            val mergedRecords = recordMap.values.sortedByDescending { it.createdAt }
+            val backfill = FamilyProfile.backfillProfilesFromRecords(
+                profiles = mergedProfiles,
+                records = mergedRecords,
+                overwriteExisting = false
+            )
+            _profiles.value = backfill.profiles
+            _records.value = backfill.records
             _reminders.value = dedupedReminders
             _intakeLogs.value = logMap.values.sortedByDescending { it.loggedAt }
             if (_hospitals.value.isEmpty() && _records.value.isNotEmpty()) {

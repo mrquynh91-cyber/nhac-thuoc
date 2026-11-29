@@ -99,6 +99,7 @@ fun FamilyRecordsScreen(
     onSelectProfile: (String) -> Unit,
     onSaveProfile: (FamilyProfile) -> Unit,
     onSaveBhytImage: (FamilyProfile, Uri) -> Unit,
+    onSyncProfilesFromRecords: () -> Unit = {},
     onOpenRecord: (MedicalRecord) -> Unit,
     onLoadSampleLabWithTrend: () -> Unit,
     onOpenSettings: () -> Unit
@@ -186,7 +187,8 @@ fun FamilyRecordsScreen(
             2 -> BasicProfileInfoSubTab(
                 profile = activeProfile,
                 onSaveProfile = onSaveProfile,
-                onSaveBhytImage = onSaveBhytImage
+                onSaveBhytImage = onSaveBhytImage,
+                onSyncProfilesFromRecords = onSyncProfilesFromRecords
             )
         }
     }
@@ -504,7 +506,8 @@ private fun IndicatorTrendCard(series: IndicatorTrendSeries) {
 private fun BasicProfileInfoSubTab(
     profile: FamilyProfile,
     onSaveProfile: (FamilyProfile) -> Unit,
-    onSaveBhytImage: (FamilyProfile, Uri) -> Unit
+    onSaveBhytImage: (FamilyProfile, Uri) -> Unit,
+    onSyncProfilesFromRecords: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var name by remember(profile) { mutableStateOf(profile.name) }
@@ -601,6 +604,12 @@ private fun BasicProfileInfoSubTab(
                                 color = MutedText
                             )
                         }
+                    }
+                    OutlinedButton(
+                        onClick = onSyncProfilesFromRecords,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text("Đồng bộ thông tin từ các phiếu đã quét")
                     }
                 }
             }

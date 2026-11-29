@@ -180,7 +180,10 @@ data class FamilyProfile(
      * empty/old gender, height, weight, blood pressure, BHYT, emergency contact) while appending
      * unique diagnoses and drug allergies.
      */
-    fun mergeExtractedPatientInfo(info: ExtractedPatientInfo?): Pair<FamilyProfile, List<String>> {
+    fun mergeExtractedPatientInfo(
+        info: ExtractedPatientInfo?,
+        overwriteExisting: Boolean = true
+    ): Pair<FamilyProfile, List<String>> {
         if (info == null || !info.hasAnyInfo) return this to emptyList()
         val updatedLabels = mutableListOf<String>()
         var next = this
@@ -223,7 +226,11 @@ data class FamilyProfile(
                 val mm = fullDateMatch.groupValues[2].padStart(2, '0')
                 val yyyy = fullDateMatch.groupValues[3]
                 val formattedDate = "$dd/$mm/$yyyy"
-                if (formattedDate != next.dateOfBirth.trim() || yyyy != next.birthYear.trim()) {
+                val existingHasFullDate = Regex("^\\d{1,2}[/\\-.]\\d{1,2}[/\\-.]\\d{4}$")
+                    .matches(next.dateOfBirth.trim())
+                val shouldApplyDob = (overwriteExisting && (formattedDate != next.dateOfBirth.trim() || yyyy != next.birthYear.trim())) ||
+                    (!existingHasFullDate && formattedDate != next.dateOfBirth.trim())
+                if (shouldApplyDob) {
                     next = next.copy(
                         dateOfBirth = formattedDate,
                         birthYear = yyyy
@@ -240,13 +247,13 @@ data class FamilyProfile(
         }
 
         val normalizedGender = normalizeGenderValue(info.gender)
-        if (normalizedGender.isNotBlank() && normalizedGender != next.gender.trim()) {
+        if (normalizedGender.isNotBlank() && (next.gender.isBlank() || (overwriteExisting && normalizedGender != next.gender.trim()))) {
             next = next.copy(gender = normalizedGender)
             updatedLabels.add("Giới tính")
         }
 
         val cleanHeight = Regex("\\d{2,3}(\\.\\d)?").find(info.heightCm.replace(",", "."))?.value.orEmpty()
-        if (cleanHeight.isNotBlank() && cleanHeight != next.heightCm.trim()) {
+        if (cleanHeight.isNotBlank() && (next.heightCm.isBlank() || (overwriteExisting && cleanHeight != next.heightCm.trim()))) {
             val hVal = cleanHeight.toDoubleOrNull()
             if (hVal != null && hVal in 40.0..240.0) {
                 next = next.copy(heightCm = cleanHeight)
@@ -255,7 +262,7 @@ data class FamilyProfile(
         }
 
         val cleanWeight = Regex("\\d{1,3}(\\.\\d{1,2})?").find(info.weightKg.replace(",", "."))?.value.orEmpty()
-        if (cleanWeight.isNotBlank() && cleanWeight != next.weightKg.trim()) {
+        if (cleanWeight.isNotBlank() && (next.weightKg.isBlank() || (overwriteExisting && cleanWeight != next.weightKg.trim()))) {
             val wVal = cleanWeight.toDoubleOrNull()
             if (wVal != null && wVal in 1.5..250.0) {
                 next = next.copy(weightKg = cleanWeight)
@@ -264,7 +271,7 @@ data class FamilyProfile(
         }
 
         val cleanBp = info.bloodPressure.trim()
-        if (cleanBp.isNotBlank() && cleanBp != "-" && cleanBp != next.bloodPressure.trim()) {
+        if (cleanBp.isNotBlank() && cleanBp != "-" && (next.bloodPressure.isBlank() || (overwriteExisting && cleanBp != next.bloodPressure.trim()))) {
             next = next.copy(bloodPressure = cleanBp)
             updatedLabels.add("Huyết áp")
         }
@@ -274,7 +281,8 @@ data class FamilyProfile(
             cleanBloodType.equals("chưa cập nhật", ignoreCase = true) ||
             cleanBloodType.equals("không rõ", ignoreCase = true) ||
             cleanBloodType == "-"
-        if (!isPlaceholderBlood && cleanBloodType != next.bloodType.trim()) {
+        val existingBloodBlank = next.bloodType.isBlank() || next.bloodType.equals("Chưa cập nhật", ignoreCase = true)
+        if (!isPlaceholderBlood && (existingBloodBlank || (overwriteExisting && cleanBloodType != next.bloodType.trim()))) {
             next = next.copy(bloodType = cleanBloodType)
             updatedLabels.add("Nhóm máu")
         }
@@ -284,13 +292,13 @@ data class FamilyProfile(
             cleanBhyt.equals("không", ignoreCase = true) ||
             cleanBhyt.equals("không có", ignoreCase = true) ||
             cleanBhyt == "-"
-        if (!isPlaceholderBhyt && cleanBhyt != next.bhytCardNumber.trim()) {
+        if (!isPlaceholderBhyt && (next.bhytCardNumber.isBlank() || (overwriteExisting && cleanBhyt != next.bhytCardNumber.trim()))) {
             next = next.copy(bhytCardNumber = cleanBhyt)
             updatedLabels.add("Số BHYT")
         }
 
         val cleanEmergency = info.emergencyContact.trim()
-        if (cleanEmergency.isNotBlank() && cleanEmergency != "-" && cleanEmergency != next.emergencyContact.trim()) {
+        if (cleanEmergency.isNotBlank() && cleanEmergency != "-" && (next.emergencyContact.isBlank() || (overwriteExisting && cleanEmergency != next.emergencyContact.trim()))) {
             next = next.copy(emergencyContact = cleanEmergency)
             updatedLabels.add("Người thân/SĐT")
         }
@@ -373,8 +381,14 @@ data class FamilyProfile(
                 .replace('đ', 'd')
                 .replace('Đ', 'd')
             val decomposed = Normalizer.normalize(lowered, Normalizer.Form.NFD)
-            return decomposed
-                .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            val stripped = buildString(decomposed.length) {
+                for (ch in decomposed) {
+                    if (Character.getType(ch) != Character.NON_SPACING_MARK.toInt()) {
+                        append(ch)
+                    }
+                }
+            }
+            return stripped
                 .replace(Regex("\\s+"), " ")
                 .trim()
         }
@@ -484,6 +498,114 @@ data class FamilyProfile(
                 targetProfile = finalNewProfile,
                 updatedFields = (listOf("Họ tên") + fields).distinct(),
                 createdNewProfile = true
+            )
+        }
+
+        data class BackfillProfilesResult(
+            val profiles: List<FamilyProfile>,
+            val records: List<MedicalRecord>,
+            val updatedProfilesCount: Int,
+            val createdProfilesCount: Int,
+            val reassignedRecordsCount: Int
+        ) {
+            val hasChanges: Boolean
+                get() = updatedProfilesCount > 0 || createdProfilesCount > 0 || reassignedRecordsCount > 0
+        }
+
+        /**
+         * Synchronizes existing profiles with patient info already extracted in saved [records]
+         * (sorted oldest -> newest). When [overwriteExisting] is false (startup / cloud-sync backfill),
+         * fills missing fields & upgrades year-only DOB to dd/MM/yyyy without clobbering manual edits.
+         * When [overwriteExisting] is true (user-initiated sync button), applies latest scanned values too.
+         */
+        fun backfillProfilesFromRecords(
+            profiles: List<FamilyProfile>,
+            records: List<MedicalRecord>,
+            overwriteExisting: Boolean = false
+        ): BackfillProfilesResult {
+            val mutableProfiles = profiles.ifEmpty { defaultProfiles() }.toMutableList()
+            val recordMap = records.associateBy { it.id }.toMutableMap()
+            val updatedProfileIds = mutableSetOf<String>()
+            val createdProfileIds = mutableSetOf<String>()
+            var reassignedRecords = 0
+
+            records.sortedBy { it.createdAt }.forEach { rec ->
+                val info = rec.extractedPatientInfo ?: return@forEach
+                if (!info.hasAnyInfo) return@forEach
+
+                val extractedName = info.fullName.trim().replace(Regex("\\s+"), " ")
+                val recordOwner = mutableProfiles.firstOrNull { it.id == rec.profileId } ?: mutableProfiles.first()
+                var targetIndex = -1
+
+                if (extractedName.isNotBlank()) {
+                    val targetKey = stripVietnameseAccents(extractedName)
+                    val matched = if (recordOwner.matchesPersonName(extractedName)) {
+                        recordOwner
+                    } else {
+                        mutableProfiles
+                            .filter { it.matchesPersonName(extractedName) }
+                            .sortedWith(
+                                compareByDescending<FamilyProfile> { !isDefaultProfileId(it.id) }
+                                    .thenByDescending { stripVietnameseAccents(it.fullName) == targetKey }
+                                    .thenByDescending { it.updatedAt }
+                            )
+                            .firstOrNull()
+                    }
+                    if (matched != null) {
+                        targetIndex = mutableProfiles.indexOfFirst { it.id == matched.id }
+                    } else if (recordOwner.canAdoptUnnamedPatient(info, hasExistingRecords = false)) {
+                        targetIndex = mutableProfiles.indexOfFirst { it.id == recordOwner.id }
+                    } else {
+                        val temp = FamilyProfile(
+                            name = extractedName,
+                            fullName = extractedName,
+                            relationship = "Người thân"
+                        )
+                        val (mergedNew, _) = temp.mergeExtractedPatientInfo(info, overwriteExisting = true)
+                        val inferredRel = if ((mergedNew.calculatedAge() ?: 99) < 15) "Con" else "Người thân"
+                        val created = mergedNew.copy(
+                            relationship = inferredRel,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        mutableProfiles.add(created)
+                        createdProfileIds.add(created.id)
+                        targetIndex = mutableProfiles.lastIndex
+                    }
+                } else {
+                    targetIndex = mutableProfiles.indexOfFirst { it.id == recordOwner.id }
+                }
+
+                if (targetIndex >= 0) {
+                    val existing = mutableProfiles[targetIndex]
+                    val (merged, changedFields) = existing.mergeExtractedPatientInfo(
+                        info = info,
+                        overwriteExisting = overwriteExisting
+                    )
+                    if (changedFields.isNotEmpty()) {
+                        mutableProfiles[targetIndex] = merged.copy(
+                            updatedAt = maxOf(existing.updatedAt + 1L, System.currentTimeMillis())
+                        )
+                        if (existing.id !in createdProfileIds) {
+                            updatedProfileIds.add(existing.id)
+                        }
+                    }
+                    val targetId = mutableProfiles[targetIndex].id
+                    if (rec.profileId != targetId) {
+                        recordMap[rec.id] = rec.copy(
+                            profileId = targetId,
+                            updatedAt = maxOf(rec.updatedAt + 1L, System.currentTimeMillis())
+                        )
+                        reassignedRecords++
+                    }
+                }
+            }
+
+            return BackfillProfilesResult(
+                profiles = mutableProfiles,
+                records = recordMap.values.sortedByDescending { it.createdAt },
+                updatedProfilesCount = updatedProfileIds.size,
+                createdProfilesCount = createdProfileIds.size,
+                reassignedRecordsCount = reassignedRecords
             )
         }
 

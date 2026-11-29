@@ -277,9 +277,12 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
             )
             _isAnalyzing.value = false
             result.onSuccess { rawRecord ->
+                val freshProfiles = localStore.profiles.value
+                val freshActiveId = localStore.settings.value.activeProfileId
+                val freshCurrentProfile = freshProfiles.firstOrNull { it.id == freshActiveId } ?: currentProfile
                 val resolution = FamilyProfile.resolveTargetProfileForScan(
-                    allProfiles = localStore.profiles.value,
-                    currentProfile = currentProfile,
+                    allProfiles = freshProfiles,
+                    currentProfile = freshCurrentProfile,
                     existingRecords = localStore.records.value,
                     info = rawRecord.extractedPatientInfo
                 )
@@ -307,7 +310,7 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
                     localStore.upsertHospitalFromScan(it, finalRecord.recordDate)
                 }
 
-                if (targetProfile.id != currentProfile.id) {
+                if (targetProfile.id != freshCurrentProfile.id) {
                     localStore.updateSettings { it.copy(activeProfileId = targetProfile.id) }
                 }
                 _activeRecordDetailId.value = finalRecord.id
@@ -326,6 +329,23 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
             }.onFailure { err ->
                 _analysisError.value = err.localizedMessage ?: "Không thể phân tích tài liệu."
             }
+        }
+    }
+
+    fun syncAllProfilesFromScannedRecords() {
+        val result = localStore.syncProfilesFromScannedRecords(overwriteExisting = true)
+        _snackbarMessage.value = when {
+            result.createdProfilesCount > 0 && result.updatedProfilesCount > 0 ->
+                "✅ Đã cập nhật ${result.updatedProfilesCount} hồ sơ và thêm mới ${result.createdProfilesCount} người từ phiếu đã quét!"
+            result.createdProfilesCount > 0 ->
+                "✅ Đã tự động thêm mới ${result.createdProfilesCount} người từ các phiếu đã quét!"
+            result.updatedProfilesCount > 0 ->
+                "✅ Đã đồng bộ thông tin từ các phiếu đã quét vào ${result.updatedProfilesCount} hồ sơ!"
+            else ->
+                "Tất cả hồ sơ đã khớp đầy đủ thông tin từ các phiếu đã quét."
+        }
+        if (result.hasChanges) {
+            triggerAutoSyncIfReady()
         }
     }
 

@@ -237,4 +237,76 @@ class PatientProfileAutoMergeTest {
         assertTrue(updated.contains("Cân nặng"))
         assertTrue(updated.contains("Người thân/SĐT"))
     }
+
+    @Test
+    fun startupBackfillUpdatesExistingConBongFromPreviouslyScannedRecord() {
+        val conBong = FamilyProfile(
+            id = "custom_bong",
+            name = "con Bông",
+            fullName = "Đinh Nhật An",
+            relationship = "Con",
+            dateOfBirth = "2025",
+            birthYear = "2025",
+            gender = ""
+        )
+        val oldRecordOnWrongProfile = MedicalRecord(
+            id = "rec_1",
+            profileId = FamilyProfile.DEFAULT_SELF_ID,
+            documentType = DocumentType.PRESCRIPTION,
+            title = "Đơn thuốc điều trị Bệnh tay chân miệng",
+            extractedPatientInfo = babySlipInfo
+        )
+        val result = FamilyProfile.backfillProfilesFromRecords(
+            profiles = FamilyProfile.defaultProfiles() + conBong,
+            records = listOf(oldRecordOnWrongProfile),
+            overwriteExisting = false
+        )
+
+        assertTrue(result.hasChanges)
+        assertEquals(1, result.updatedProfilesCount)
+        assertEquals(0, result.createdProfilesCount)
+        assertEquals(1, result.reassignedRecordsCount)
+
+        val updatedBong = result.profiles.first { it.id == "custom_bong" }
+        assertEquals("09/08/2025", updatedBong.dateOfBirth)
+        assertEquals("Nữ", updatedBong.gender)
+        assertEquals("84", updatedBong.heightCm)
+        assertEquals("8.4", updatedBong.weightKg)
+        assertEquals("Lê Phước Thọ - 0344123572", updatedBong.emergencyContact)
+        assertEquals("custom_bong", result.records.first().profileId)
+    }
+
+    @Test
+    fun startupBackfillAutoCreatesMissingPersonFromExistingScannedRecord() {
+        val self = FamilyProfile(
+            id = FamilyProfile.DEFAULT_SELF_ID,
+            name = "Tôi",
+            fullName = "Lê Phước Thọ",
+            relationship = "Bản thân",
+            birthYear = "1991",
+            gender = "Nam"
+        )
+        val rec = MedicalRecord(
+            id = "rec_2",
+            profileId = self.id,
+            documentType = DocumentType.PRESCRIPTION,
+            title = "Đơn thuốc bé An",
+            extractedPatientInfo = babySlipInfo
+        )
+        val result = FamilyProfile.backfillProfilesFromRecords(
+            profiles = listOf(self),
+            records = listOf(rec),
+            overwriteExisting = false
+        )
+
+        assertTrue(result.hasChanges)
+        assertEquals(1, result.createdProfilesCount)
+        val created = result.profiles.first { it.fullName == "Đinh Nhật An" }
+        assertEquals("Đinh Nhật An", created.name)
+        assertEquals("09/08/2025", created.dateOfBirth)
+        assertEquals("Nữ", created.gender)
+        assertEquals("84", created.heightCm)
+        assertEquals("8.4", created.weightKg)
+        assertEquals(created.id, result.records.first().profileId)
+    }
 }
