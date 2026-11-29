@@ -54,12 +54,14 @@ data class ExtractedPatientInfo(
     val bloodType: String = "",
     val diagnosedConditions: String = "",
     val drugAllergies: String = "",
-    val bhytCardNumber: String = ""
+    val bhytCardNumber: String = "",
+    val emergencyContact: String = ""
 ) {
     val hasAnyInfo: Boolean
         get() = listOf(
             fullName, dateOfBirth, gender, heightCm, weightKg,
-            bloodPressure, bloodType, diagnosedConditions, drugAllergies, bhytCardNumber
+            bloodPressure, bloodType, diagnosedConditions, drugAllergies,
+            bhytCardNumber, emergencyContact
         ).any { it.isNotBlank() }
 }
 
@@ -242,20 +244,55 @@ data class FamilyProfile(
             updatedLabels.add("Số BHYT")
         }
 
+        val cleanEmergency = info.emergencyContact.trim()
+        if (cleanEmergency.isNotBlank() && next.emergencyContact.isBlank()) {
+            next = next.copy(emergencyContact = cleanEmergency)
+            updatedLabels.add("Người thân/SĐT")
+        }
+
         appendUniqueCommaItems(next.chronicConditions, info.diagnosedConditions)?.let { merged ->
             next = next.copy(chronicConditions = merged)
             updatedLabels.add("Bệnh nền/Chẩn đoán")
         }
 
-        appendUniqueCommaItems(next.drugAllergies, info.drugAllergies)?.let { merged ->
-            next = next.copy(drugAllergies = merged)
-            updatedLabels.add("Dị ứng")
+        val rawAllergy = info.drugAllergies.trim()
+        val isNoAllergy = rawAllergy.equals("không", ignoreCase = true) ||
+            rawAllergy.equals("khong", ignoreCase = true) ||
+            rawAllergy.equals("không có", ignoreCase = true) ||
+            rawAllergy.equals("chưa ghi nhận", ignoreCase = true) ||
+            rawAllergy == "-"
+        if (!isNoAllergy) {
+            appendUniqueCommaItems(next.drugAllergies, rawAllergy)?.let { merged ->
+                next = next.copy(drugAllergies = merged)
+                updatedLabels.add("Dị ứng")
+            }
         }
 
         return next to updatedLabels
     }
 
+    fun matchesPersonName(candidateFullName: String): Boolean {
+        val target = normalizePersonName(candidateFullName)
+        if (target.isBlank()) return false
+        val ownFull = normalizePersonName(fullName)
+        val ownShort = normalizePersonName(name)
+        return (ownFull.isNotBlank() && (ownFull == target || ownFull.contains(target) || target.contains(ownFull))) ||
+            (ownShort.isNotBlank() && ownShort.length >= 4 && (ownShort == target || target.contains(ownShort)))
+    }
+
+    fun isEmptyDefaultProfile(): Boolean {
+        return fullName.isBlank() &&
+            dateOfBirth.isBlank() &&
+            birthYear.isBlank() &&
+            gender.isBlank() &&
+            heightCm.isBlank() &&
+            weightKg.isBlank() &&
+            bhytCardNumber.isBlank()
+    }
+
     companion object {
+        fun normalizePersonName(raw: String): String =
+            raw.trim().lowercase().replace(Regex("\\s+"), " ")
         const val DEFAULT_SELF_ID = "profile_self"
         const val DEFAULT_MOM_ID = "profile_mom"
         const val DEFAULT_DAD_ID = "profile_dad"

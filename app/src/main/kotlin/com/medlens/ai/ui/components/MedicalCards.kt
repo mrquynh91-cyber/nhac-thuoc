@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Science
@@ -865,6 +866,62 @@ fun RecordDetailScreen(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
+                    }
+                }
+            }
+
+            // Extracted Patient Info Card (auto-saved to Sổ khám)
+            val patientInfo = record.extractedPatientInfo
+            if (patientInfo != null && patientInfo.hasAnyInfo) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = InfoBlueBg.copy(alpha = 0.5f)),
+                        border = BorderStroke(1.dp, InfoBlue.copy(alpha = 0.3f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Person, contentDescription = null, tint = InfoBlue)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Thông tin bệnh nhân (đã tự lưu vào Sổ khám)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = InfoBlue
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (patientInfo.fullName.isNotBlank()) InfoChip("Họ tên: ${patientInfo.fullName}")
+                                if (patientInfo.dateOfBirth.isNotBlank()) InfoChip("Ngày sinh: ${patientInfo.dateOfBirth}")
+                                if (patientInfo.gender.isNotBlank()) InfoChip("Giới tính: ${patientInfo.gender}")
+                                if (patientInfo.heightCm.isNotBlank()) InfoChip("Cao: ${patientInfo.heightCm} cm")
+                                if (patientInfo.weightKg.isNotBlank()) InfoChip("Nặng: ${patientInfo.weightKg} kg")
+                                if (patientInfo.bloodPressure.isNotBlank()) InfoChip("HA: ${patientInfo.bloodPressure}")
+                                if (patientInfo.bloodType.isNotBlank()) InfoChip("Nhóm máu: ${patientInfo.bloodType}")
+                                if (patientInfo.bhytCardNumber.isNotBlank()) InfoChip("BHYT: ${patientInfo.bhytCardNumber}")
+                            }
+                            if (patientInfo.diagnosedConditions.isNotBlank()) {
+                                Text(
+                                    text = "Chẩn đoán: ${patientInfo.diagnosedConditions}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            if (patientInfo.emergencyContact.isNotBlank()) {
+                                Text(
+                                    text = "Người thân / SĐT: ${patientInfo.emergencyContact}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedText
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -1058,6 +1058,7 @@ class GeminiRepository(
             2. Nếu chữ viết tay bị mờ hoặc không chắc chắn 100% tên thuốc/chỉ số, TUYỆT ĐỐI không đoán bừa — hãy ghi rõ "[Chữ mờ, cần xác nhận lại với nhà thuốc/bác sĩ]".
             3. Không đưa ra chẩn đoán khẳng định bệnh và không tự ý thay đổi liều lượng bác sĩ đã kê.
             4. Luôn kèm lời khuyên ăn uống/sinh hoạt an toàn và sinh ra 2–3 câu hỏi thông minh để người dùng trao đổi lại với bác sĩ khi tái khám.
+            5. BẮT BUỘC đọc kỹ phần thông tin hành chính ở đầu đơn thuốc / phiếu xét nghiệm (Họ tên bệnh nhân, Ngày sinh/Năm sinh, Giới tính, Chiều cao, Cân nặng, Huyết áp, Nhóm máu, Chẩn đoán, Dị ứng thuốc, Số BHYT, Người thân/SĐT) và điền ĐẦY ĐỦ vào trường "patientInfo" trong JSON. Chỉ để rỗng các mục không có trên ảnh.
         """.trimIndent()
 
         val userPrompt = """
@@ -1079,9 +1080,10 @@ class GeminiRepository(
                 "weightKg": "Cân nặng dạng số kg (vd: 65) nếu có ghi trên phiếu, nếu không để rỗng",
                 "bloodPressure": "Huyết áp (vd: 120/80) nếu có ghi trên phiếu, nếu không để rỗng",
                 "bloodType": "Nhóm máu (vd: O+, A+) nếu có ghi trên phiếu, nếu không để rỗng",
-                "diagnosedConditions": "Chẩn đoán / bệnh lý chính ghi trên phiếu khám hoặc đơn thuốc (vd: Viêm gan B mạn tính, Mỡ máu cao), nếu không thấy rõ để rỗng",
-                "drugAllergies": "Tiền sử dị ứng thuốc/thực phẩm nếu có ghi trên phiếu, nếu không để rỗng",
-                "bhytCardNumber": "Mã số thẻ BHYT nếu có ghi trên phiếu, nếu không để rỗng"
+                "diagnosedConditions": "Chẩn đoán / bệnh lý chính ghi trên phiếu khám hoặc đơn thuốc (vd: Viêm gan B mạn tính, Bệnh tay chân miệng độ 1), nếu không thấy rõ để rỗng",
+                "drugAllergies": "Tiền sử dị ứng thuốc/thực phẩm nếu có ghi trên phiếu (nếu đánh dấu Không thì để rỗng)",
+                "bhytCardNumber": "Mã số thẻ BHYT nếu có ghi trên phiếu, nếu không để rỗng",
+                "emergencyContact": "Tên người thân và SĐT liên hệ ghi trên phiếu nếu có (vd: Lê Phước Thọ - 0344123572), nếu không để rỗng"
               },
               "overallSummary": "Tóm tắt ngắn gọn 2 câu tổng quan",
               "summaryBullets": [
@@ -1278,7 +1280,8 @@ internal data class GeminiPatientInfoDto(
     val bloodType: String = "",
     val diagnosedConditions: String = "",
     val drugAllergies: String = "",
-    val bhytCardNumber: String = ""
+    val bhytCardNumber: String = "",
+    val emergencyContact: String = ""
 ) {
     fun toDomain(): ExtractedPatientInfo = ExtractedPatientInfo(
         fullName = fullName.trim(),
@@ -1290,7 +1293,8 @@ internal data class GeminiPatientInfoDto(
         bloodType = bloodType.trim(),
         diagnosedConditions = diagnosedConditions.trim(),
         drugAllergies = drugAllergies.trim(),
-        bhytCardNumber = bhytCardNumber.trim()
+        bhytCardNumber = bhytCardNumber.trim(),
+        emergencyContact = emergencyContact.trim()
     )
 }
 

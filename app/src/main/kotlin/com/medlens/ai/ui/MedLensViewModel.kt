@@ -263,17 +263,77 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
                 }
             )
             _isAnalyzing.value = false
-            result.onSuccess { record ->
-                localStore.upsertRecord(record)
-                val (mergedProfile, updatedFields) = currentProfile.mergeExtractedPatientInfo(record.extractedPatientInfo)
-                if (updatedFields.isNotEmpty()) {
-                    localStore.upsertProfile(mergedProfile)
+            result.onSuccess { rawRecord ->
+                val info = rawRecord.extractedPatientInfo
+                val allProfiles = localStore.profiles.value
+                val extractedName = info?.fullName?.trim().orEmpty()
+
+                var targetProfile = currentProfile
+                var createdNewProfile = false
+                var updatedFields: List<String> = emptyList()
+
+                if (info != null && info.hasAnyInfo) {
+                    if (extractedName.isNotBlank()) {
+                        val matchedExisting = allProfiles.firstOrNull { it.matchesPersonName(extractedName) }
+                        if (matchedExisting != null) {
+                            val (merged, fields) = matchedExisting.mergeExtractedPatientInfo(info)
+                            targetProfile = merged
+                            updatedFields = fields
+                            if (fields.isNotEmpty()) {
+                                localStore.upsertProfile(merged)
+                            }
+                        } else if (currentProfile.isEmptyDefaultProfile() &&
+                            localStore.records.value.none { it.profileId == currentProfile.id }
+                        ) {
+                            // Current default slot is completely blank — fill it directly!
+                            val (merged, fields) = currentProfile.mergeExtractedPatientInfo(info)
+                            targetProfile = merged
+                            updatedFields = fields
+                            localStore.upsertProfile(merged)
+                        } else {
+                            // Scanned slip belongs to a different named patient — auto-create a dedicated profile in Sổ khám!
+                            val tempProfile = FamilyProfile(
+                                name = extractedName,
+                                fullName = extractedName,
+                                relationship = "Người thân"
+                            )
+                            val (merged, fields) = tempProfile.mergeExtractedPatientInfo(info)
+                            val inferredRel = when {
+                                (merged.calculatedAge() ?: 99) < 15 -> "Con"
+                                else -> "Người thân"
+                            }
+                            targetProfile = merged.copy(relationship = inferredRel)
+                            updatedFields = (listOf("Họ tên") + fields).distinct()
+                            createdNewProfile = true
+                            localStore.upsertProfile(targetProfile)
+                        }
+                    } else {
+                        val (merged, fields) = currentProfile.mergeExtractedPatientInfo(info)
+                        targetProfile = merged
+                        updatedFields = fields
+                        if (fields.isNotEmpty()) {
+                            localStore.upsertProfile(merged)
+                        }
+                    }
                 }
-                _activeRecordDetailId.value = record.id
-                _snackbarMessage.value = if (updatedFields.isNotEmpty()) {
-                    "Đã giải mã xong: ${record.title} • Tự động cập nhật sổ khám (${updatedFields.joinToString(", ")})!"
+
+                val finalRecord = if (targetProfile.id != rawRecord.profileId) {
+                    rawRecord.copy(profileId = targetProfile.id)
                 } else {
-                    "Đã giải mã xong: ${record.title}"
+                    rawRecord
+                }
+                localStore.upsertRecord(finalRecord)
+                if (targetProfile.id != currentProfile.id) {
+                    localStore.updateSettings { it.copy(activeProfileId = targetProfile.id) }
+                }
+                _activeRecordDetailId.value = finalRecord.id
+                _snackbarMessage.value = when {
+                    createdNewProfile ->
+                        "✅ Đã tự động tạo hồ sơ mới \"${targetProfile.name}\" trong Sổ khám (${updatedFields.joinToString(", ")})!"
+                    updatedFields.isNotEmpty() ->
+                        "✅ Đã tự động cập nhật hồ sơ \"${targetProfile.name}\" (${updatedFields.joinToString(", ")})!"
+                    else ->
+                        "Đã giải mã xong: ${finalRecord.title}"
                 }
                 triggerAutoSyncIfReady()
             }.onFailure { err ->
