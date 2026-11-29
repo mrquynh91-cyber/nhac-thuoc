@@ -10,6 +10,7 @@ import com.medlens.ai.data.AppSettings
 import com.medlens.ai.data.CloudSyncUiState
 import com.medlens.ai.data.DaySlot
 import com.medlens.ai.data.DocumentType
+import com.medlens.ai.data.ExtractedHospitalInfo
 import com.medlens.ai.data.FamilyProfile
 import com.medlens.ai.data.GeminiEndpointConfig
 import com.medlens.ai.data.IndicatorTrendSeries
@@ -24,6 +25,7 @@ import com.medlens.ai.data.PatientDietPlan
 import com.medlens.ai.data.RecordChatMessage
 import com.medlens.ai.data.SampleMedicalData
 import com.medlens.ai.data.SavedAiChatSession
+import com.medlens.ai.data.SavedHospital
 import com.medlens.ai.data.ScanAttachment
 import com.medlens.ai.data.TrendAnalyzer
 import com.medlens.ai.ota.OtaReleaseInfo
@@ -69,6 +71,7 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
     val records: StateFlow<List<MedicalRecord>> = localStore.records
     val reminders: StateFlow<List<MedicationReminder>> = localStore.reminders
     val intakeLogs: StateFlow<List<MedicationIntakeLog>> = localStore.intakeLogs
+    val hospitals: StateFlow<List<SavedHospital>> = localStore.hospitals
     val settings: StateFlow<AppSettings> = localStore.settings
     val cloudSyncState: StateFlow<CloudSyncUiState> = firebaseRepo.state
     val otaState: StateFlow<OtaUpdateState> = otaUpdater.state
@@ -198,6 +201,16 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
         triggerAutoSyncIfReady()
     }
 
+    fun saveHospital(hospital: SavedHospital) {
+        localStore.upsertHospital(hospital)
+        _snackbarMessage.value = "✅ Đã lưu bệnh viện: ${hospital.name.trim()}"
+    }
+
+    fun deleteHospital(hospitalId: String) {
+        localStore.deleteHospital(hospitalId)
+        _snackbarMessage.value = "Đã xóa cơ sở y tế khỏi danh bạ."
+    }
+
     fun saveBhytImage(profile: FamilyProfile, uri: Uri) {
         viewModelScope.launch {
             val savedPath = withContext(Dispatchers.IO) {
@@ -323,15 +336,28 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
                     rawRecord
                 }
                 localStore.upsertRecord(finalRecord)
+
+                // Auto-save visited hospital into the Hospital Directory
+                val hospitalInfo = finalRecord.extractedHospitalInfo
+                    ?: finalRecord.facilityName.trim()
+                        .takeIf { it.isNotBlank() }
+                        ?.let { ExtractedHospitalInfo(name = it) }
+                val savedHospital = hospitalInfo?.let {
+                    localStore.upsertHospitalFromScan(it, finalRecord.recordDate)
+                }
+
                 if (targetProfile.id != currentProfile.id) {
                     localStore.updateSettings { it.copy(activeProfileId = targetProfile.id) }
                 }
                 _activeRecordDetailId.value = finalRecord.id
+                val hospitalNote = savedHospital?.let { " • Đã lưu BV: ${it.name}" }.orEmpty()
                 _snackbarMessage.value = when {
                     createdNewProfile ->
-                        "✅ Đã tự động tạo hồ sơ mới \"${targetProfile.name}\" trong Sổ khám (${updatedFields.joinToString(", ")})!"
+                        "✅ Đã tạo hồ sơ mới \"${targetProfile.name}\" (${updatedFields.joinToString(", ")})$hospitalNote"
                     updatedFields.isNotEmpty() ->
-                        "✅ Đã tự động cập nhật hồ sơ \"${targetProfile.name}\" (${updatedFields.joinToString(", ")})!"
+                        "✅ Đã cập nhật hồ sơ \"${targetProfile.name}\" (${updatedFields.joinToString(", ")})$hospitalNote"
+                    savedHospital != null ->
+                        "✅ Đã giải mã: ${finalRecord.title}$hospitalNote"
                     else ->
                         "Đã giải mã xong: ${finalRecord.title}"
                 }

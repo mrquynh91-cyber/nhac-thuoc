@@ -1058,7 +1058,9 @@ class GeminiRepository(
             2. Nếu chữ viết tay bị mờ hoặc không chắc chắn 100% tên thuốc/chỉ số, TUYỆT ĐỐI không đoán bừa — hãy ghi rõ "[Chữ mờ, cần xác nhận lại với nhà thuốc/bác sĩ]".
             3. Không đưa ra chẩn đoán khẳng định bệnh và không tự ý thay đổi liều lượng bác sĩ đã kê.
             4. Luôn kèm lời khuyên ăn uống/sinh hoạt an toàn và sinh ra 2–3 câu hỏi thông minh để người dùng trao đổi lại với bác sĩ khi tái khám.
-            5. BẮT BUỘC đọc kỹ phần thông tin hành chính ở đầu đơn thuốc / phiếu xét nghiệm (Họ tên bệnh nhân, Ngày sinh/Năm sinh, Giới tính, Chiều cao, Cân nặng, Huyết áp, Nhóm máu, Chẩn đoán, Dị ứng thuốc, Số BHYT, Người thân/SĐT) và điền ĐẦY ĐỦ vào trường "patientInfo" trong JSON. Chỉ để rỗng các mục không có trên ảnh.
+            5. BẮT BUỘC đọc kỹ phần thông tin hành chính ở đầu đơn thuốc / phiếu xét nghiệm:
+               - Điền ĐẦY ĐỦ thông tin người bệnh (Họ tên, Ngày sinh/Năm sinh, Giới tính, Chiều cao, Cân nặng, Huyết áp, Nhóm máu, Chẩn đoán, Dị ứng thuốc, Số BHYT, Người thân/SĐT) vào trường "patientInfo".
+               - Điền ĐẦY ĐỦ thông tin bệnh viện / phòng khám (Tên cơ sở y tế, Địa chỉ, SĐT/Hotline, Website, Khoa/Phòng khám) vào trường "hospitalInfo". Chỉ để rỗng các mục không có trên ảnh.
         """.trimIndent()
 
         val userPrompt = """
@@ -1072,6 +1074,13 @@ class GeminiRepository(
               "title": "Tiêu đề ngắn gọn dễ hiểu",
               "facilityName": "Tên bệnh viện/phòng khám nếu có hoặc chuỗi rỗng",
               "recordDate": "dd/MM/yyyy nếu có hoặc chuỗi rỗng",
+              "hospitalInfo": {
+                "name": "Tên bệnh viện / phòng khám in trên đầu phiếu (vd: Bệnh viện Nhi Đồng 1), nếu không có để rỗng",
+                "address": "Địa chỉ đầy đủ của bệnh viện in trên phiếu nếu có, nếu không để rỗng",
+                "phone": "Số điện thoại / hotline bệnh viện in trên phiếu nếu có, nếu không để rỗng",
+                "website": "Website bệnh viện in trên phiếu nếu có (vd: www.nhidong.org.vn), nếu không để rỗng",
+                "department": "Khoa / phòng khám in trên phiếu nếu có (vd: E02.06 Nội tổng quát), nếu không để rỗng"
+              },
               "patientInfo": {
                 "fullName": "Họ tên bệnh nhân in/viết trên phiếu nếu có, nếu không để rỗng",
                 "dateOfBirth": "Ngày sinh dd/MM/yyyy hoặc năm sinh yyyy in trên phiếu nếu có, nếu không để rỗng",
@@ -1222,6 +1231,7 @@ internal data class GeminiAnalysisDto(
     val title: String = "Kết quả phân tích y tế",
     val facilityName: String = "",
     val recordDate: String = "",
+    val hospitalInfo: GeminiHospitalInfoDto? = null,
     val patientInfo: GeminiPatientInfoDto? = null,
     val overallSummary: String = "",
     val summaryBullets: List<String> = emptyList(),
@@ -1248,11 +1258,14 @@ internal data class GeminiAnalysisDto(
             }
         }
 
+        val resolvedHospital = hospitalInfo?.toDomain()?.takeIf { it.hasAnyInfo }
+            ?: facilityName.trim().takeIf { it.isNotBlank() }?.let { ExtractedHospitalInfo(name = it) }
+
         return MedicalRecord(
             profileId = profileId,
             title = title.ifBlank { resolvedType.labelVi },
             documentType = resolvedType,
-            facilityName = facilityName.trim(),
+            facilityName = facilityName.trim().ifBlank { resolvedHospital?.name.orEmpty() },
             recordDate = recordDate.ifBlank { today },
             overallSummary = overallSummary.trim(),
             summaryBullets = summaryBullets.filter { it.isNotBlank() },
@@ -1263,10 +1276,28 @@ internal data class GeminiAnalysisDto(
             redFlags = redFlags.filter { it.isNotBlank() },
             medicalDisclaimer = medicalDisclaimer.ifBlank { MedicalRecord.DEFAULT_MEDICAL_DISCLAIMER },
             extractedPatientInfo = patientInfo?.toDomain()?.takeIf { it.hasAnyInfo },
+            extractedHospitalInfo = resolvedHospital,
             localImagePath = localImagePath,
             localAttachmentPaths = localAttachmentPaths
         )
     }
+}
+
+@Serializable
+internal data class GeminiHospitalInfoDto(
+    val name: String = "",
+    val address: String = "",
+    val phone: String = "",
+    val website: String = "",
+    val department: String = ""
+) {
+    fun toDomain(): ExtractedHospitalInfo = ExtractedHospitalInfo(
+        name = name.trim(),
+        address = address.trim(),
+        phone = phone.trim(),
+        website = website.trim(),
+        department = department.trim()
+    )
 }
 
 @Serializable

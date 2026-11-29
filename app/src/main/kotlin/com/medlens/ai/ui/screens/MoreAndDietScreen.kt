@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Restaurant
@@ -82,11 +83,13 @@ fun MoreAndDietScreen(
     activeProfile: FamilyProfile,
     profileRecords: List<MedicalRecord>,
     activeReminders: List<MedicationReminder>,
+    hospitalsCount: Int,
     savedAiDietPlan: PatientDietPlan?,
     isGeneratingDiet: Boolean,
     hasAiReady: Boolean,
     onGenerateAiDiet: (conditionKey: String, conditionLabel: String, extraPreference: String) -> Unit,
     onOpenMedicationManager: () -> Unit,
+    onOpenHospitals: () -> Unit,
     onOpenProfileInfo: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -184,7 +187,7 @@ fun MoreAndDietScreen(
                 Card(
                     modifier = Modifier
                         .weight(1f)
-                        .clickable { onOpenSettings() },
+                        .clickable { onOpenHospitals() },
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -193,11 +196,11 @@ fun MoreAndDietScreen(
                         modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Settings, contentDescription = null, tint = InfoBlue, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Default.LocalHospital, contentDescription = null, tint = InfoBlue, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(8.dp))
                         Column {
-                            Text("Cài đặt", style = MaterialTheme.typography.titleSmall)
-                            Text("Tele, Cloud, OTA", style = MaterialTheme.typography.bodySmall, color = MutedText)
+                            Text("Bệnh viện", style = MaterialTheme.typography.titleSmall)
+                            Text("$hospitalsCount cơ sở", style = MaterialTheme.typography.bodySmall, color = MutedText)
                         }
                     }
                 }

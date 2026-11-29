@@ -48,6 +48,9 @@ class LocalMedicalStore(private val context: Context) {
     private val _dietPlans = MutableStateFlow<Map<String, PatientDietPlan>>(emptyMap())
     val dietPlans: StateFlow<Map<String, PatientDietPlan>> = _dietPlans.asStateFlow()
 
+    private val _hospitals = MutableStateFlow<List<SavedHospital>>(emptyList())
+    val hospitals: StateFlow<List<SavedHospital>> = _hospitals.asStateFlow()
+
     private val deletedProfileIds = mutableMapOf<String, Long>()
     private val deletedRecordIds = mutableMapOf<String, Long>()
     private val deletedReminderIds = mutableMapOf<String, Long>()
@@ -85,12 +88,59 @@ class LocalMedicalStore(private val context: Context) {
                 _assistantChats.value = snapshot.assistantChats
                 _savedAiChats.value = snapshot.savedAiChats.sortedByDescending { it.savedAt }
                 _dietPlans.value = snapshot.dietPlans
-                if (droppedIds.isNotEmpty()) {
+                val loadedHospitals = if (snapshot.hospitals.isNotEmpty()) {
+                    snapshot.hospitals.sortedByDescending { it.updatedAt }
+                } else {
+                    // Seed directory from any already-scanned records that have facilityName
+                    seedHospitalsFromRecords(snapshot.records)
+                }
+                _hospitals.value = loadedHospitals
+                if (droppedIds.isNotEmpty() || (snapshot.hospitals.isEmpty() && loadedHospitals.isNotEmpty())) {
                     persistToDisk()
                 }
             }
         }
     }
+
+    private fun seedHospitalsFromRecords(records: List<MedicalRecord>): List<SavedHospital> {
+        val byKey = LinkedHashMap<String, SavedHospital>()
+        records.sortedBy { it.createdAt }.forEach { rec ->
+            val info = rec.extractedHospitalInfo ?: rec.facilityName.trim()
+                .takeIf { it.isNotBlank() }
+                ?.let { ExtractedHospitalInfo(name = it) }
+                ?: return@forEach
+            val key = normalizeHospitalKey(info.name)
+            if (key.isBlank()) return@forEach
+            val existing = byKey[key]
+            val deptList = listOfNotNull(info.department.trim().takeIf { it.isNotBlank() })
+            byKey[key] = if (existing == null) {
+                SavedHospital(
+                    name = info.name.trim(),
+                    address = info.address.trim(),
+                    phone = info.phone.trim(),
+                    website = info.website.trim(),
+                    departments = deptList,
+                    visitCount = 1,
+                    lastVisitDate = rec.recordDate,
+                    updatedAt = rec.createdAt
+                )
+            } else {
+                existing.copy(
+                    address = existing.address.ifBlank { info.address.trim() },
+                    phone = existing.phone.ifBlank { info.phone.trim() },
+                    website = existing.website.ifBlank { info.website.trim() },
+                    departments = (existing.departments + deptList).distinct(),
+                    visitCount = existing.visitCount + 1,
+                    lastVisitDate = rec.recordDate.ifBlank { existing.lastVisitDate },
+                    updatedAt = maxOf(existing.updatedAt, rec.createdAt)
+                )
+            }
+        }
+        return byKey.values.sortedByDescending { it.updatedAt }
+    }
+
+    private fun normalizeHospitalKey(name: String): String =
+        name.trim().lowercase().replace(Regex("\\s+"), " ")
 
     private fun persistToDisk() {
         synchronized(lock) {
@@ -102,6 +152,7 @@ class LocalMedicalStore(private val context: Context) {
                 assistantChats = _assistantChats.value,
                 savedAiChats = _savedAiChats.value,
                 dietPlans = _dietPlans.value,
+                hospitals = _hospitals.value,
                 deletedProfileIds = deletedProfileIds.toMap(),
                 deletedRecordIds = deletedRecordIds.toMap(),
                 deletedReminderIds = deletedReminderIds.toMap()
@@ -285,6 +336,76 @@ class LocalMedicalStore(private val context: Context) {
             val currentMap = _dietPlans.value.toMutableMap()
             currentMap[profileId] = plan.copy(updatedAt = System.currentTimeMillis())
             _dietPlans.value = currentMap
+            persistToDisk()
+        }
+    }
+
+    fun upsertHospitalFromScan(info: ExtractedHospitalInfo, visitDate: String): SavedHospital? {
+        val cleanName = info.name.trim()
+        if (cleanName.isBlank()) return null
+        synchronized(lock) {
+            val key = normalizeHospitalKey(cleanName)
+            val now = System.currentTimeMillis()
+            val existing = _hospitals.value.firstOrNull { normalizeHospitalKey(it.name) == key }
+            val newDept = info.department.trim().takeIf { it.isNotBlank() }
+            val updatedItem = if (existing == null) {
+                SavedHospital(
+                    name = cleanName,
+                    address = info.address.trim(),
+                    phone = info.phone.trim(),
+                    website = info.website.trim(),
+                    departments = listOfNotNull(newDept),
+                    visitCount = 1,
+                    lastVisitDate = visitDate.trim(),
+                    updatedAt = now
+                )
+            } else {
+                existing.copy(
+                    address = info.address.trim().ifBlank { existing.address },
+                    phone = info.phone.trim().ifBlank { existing.phone },
+                    website = info.website.trim().ifBlank { existing.website },
+                    departments = (existing.departments + listOfNotNull(newDept)).distinct(),
+                    visitCount = existing.visitCount + 1,
+                    lastVisitDate = visitDate.trim().ifBlank { existing.lastVisitDate },
+                    updatedAt = now
+                )
+            }
+            val mutable = _hospitals.value
+                .filterNot { it.id == updatedItem.id || normalizeHospitalKey(it.name) == key }
+                .toMutableList()
+            mutable.add(updatedItem)
+            _hospitals.value = mutable.sortedByDescending { it.updatedAt }
+            persistToDisk()
+            return updatedItem
+        }
+    }
+
+    fun upsertHospital(hospital: SavedHospital) {
+        val cleanName = hospital.name.trim()
+        if (cleanName.isBlank()) return
+        synchronized(lock) {
+            val now = System.currentTimeMillis()
+            val key = normalizeHospitalKey(cleanName)
+            val stamped = hospital.copy(
+                name = cleanName,
+                address = hospital.address.trim(),
+                phone = hospital.phone.trim(),
+                website = hospital.website.trim(),
+                departments = hospital.departments.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
+                updatedAt = now
+            )
+            val mutable = _hospitals.value
+                .filterNot { it.id == stamped.id || normalizeHospitalKey(it.name) == key }
+                .toMutableList()
+            mutable.add(stamped)
+            _hospitals.value = mutable.sortedByDescending { it.updatedAt }
+            persistToDisk()
+        }
+    }
+
+    fun deleteHospital(hospitalId: String) {
+        synchronized(lock) {
+            _hospitals.value = _hospitals.value.filterNot { it.id == hospitalId }
             persistToDisk()
         }
     }
@@ -586,6 +707,9 @@ class LocalMedicalStore(private val context: Context) {
             _records.value = recordMap.values.sortedByDescending { it.createdAt }
             _reminders.value = dedupedReminders
             _intakeLogs.value = logMap.values.sortedByDescending { it.loggedAt }
+            if (_hospitals.value.isEmpty() && _records.value.isNotEmpty()) {
+                _hospitals.value = seedHospitalsFromRecords(_records.value)
+            }
             persistToDisk()
 
             return MergeStats(

@@ -958,10 +958,18 @@ fun RecordDetailScreen(
                                 style = MaterialTheme.typography.bodyLarge
                             )
                         }
-                        if (record.facilityName.isNotBlank()) {
+                        val hosp = record.extractedHospitalInfo
+                        val facilityTitle = hosp?.name?.ifBlank { record.facilityName } ?: record.facilityName
+                        if (facilityTitle.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
+                            val hospDetails = listOfNotNull(
+                                facilityTitle,
+                                hosp?.department?.takeIf { it.isNotBlank() },
+                                hosp?.address?.takeIf { it.isNotBlank() },
+                                hosp?.website?.takeIf { it.isNotBlank() }
+                            ).joinToString(" • ")
                             Text(
-                                text = "Cơ sở y tế: ${record.facilityName}",
+                                text = "Cơ sở y tế (đã lưu danh bạ): $hospDetails",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MutedText
                             )

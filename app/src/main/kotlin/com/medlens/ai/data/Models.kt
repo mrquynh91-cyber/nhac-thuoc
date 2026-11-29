@@ -44,6 +44,31 @@ enum class IntakeStatus(val labelVi: String) {
 }
 
 @Serializable
+data class ExtractedHospitalInfo(
+    val name: String = "",
+    val address: String = "",
+    val phone: String = "",
+    val website: String = "",
+    val department: String = ""
+) {
+    val hasAnyInfo: Boolean
+        get() = name.isNotBlank()
+}
+
+@Serializable
+data class SavedHospital(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val address: String = "",
+    val phone: String = "",
+    val website: String = "",
+    val departments: List<String> = emptyList(),
+    val visitCount: Int = 1,
+    val lastVisitDate: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
 data class ExtractedPatientInfo(
     val fullName: String = "",
     val dateOfBirth: String = "",
@@ -398,6 +423,7 @@ data class MedicalRecord(
     val redFlags: List<String> = emptyList(),
     val medicalDisclaimer: String = DEFAULT_MEDICAL_DISCLAIMER,
     val extractedPatientInfo: ExtractedPatientInfo? = null,
+    val extractedHospitalInfo: ExtractedHospitalInfo? = null,
     val chatHistory: List<RecordChatMessage> = emptyList(),
     val localImagePath: String? = null,
     val localAttachmentPaths: List<String> = emptyList(),
@@ -553,6 +579,7 @@ data class LocalDatabaseSnapshot(
     val assistantChats: Map<String, List<RecordChatMessage>> = emptyMap(),
     val savedAiChats: List<SavedAiChatSession> = emptyList(),
     val dietPlans: Map<String, PatientDietPlan> = emptyMap(),
+    val hospitals: List<SavedHospital> = emptyList(),
     val deletedProfileIds: Map<String, Long> = emptyMap(),
     val deletedRecordIds: Map<String, Long> = emptyMap(),
     val deletedReminderIds: Map<String, Long> = emptyMap()

@@ -49,6 +49,7 @@ import com.medlens.ai.ui.components.RecordDetailScreen
 import com.medlens.ai.ui.screens.AiChatScreen
 import com.medlens.ai.ui.screens.FamilyRecordsScreen
 import com.medlens.ai.ui.screens.HomeScreen
+import com.medlens.ai.ui.screens.HospitalsScreen
 import com.medlens.ai.ui.screens.MedicationManagerScreen
 import com.medlens.ai.ui.screens.MoreAndDietScreen
 import com.medlens.ai.ui.screens.ScanScreen
@@ -106,6 +107,7 @@ fun MedLensApp(vm: MedLensViewModel = viewModel()) {
     val activeAssistantChat by vm.activeProfileAssistantChat.collectAsState()
     val activeSavedChats by vm.activeProfileSavedChats.collectAsState()
     val activeDietPlan by vm.activeProfileDietPlan.collectAsState()
+    val hospitals by vm.hospitals.collectAsState()
     val isGeneratingDiet by vm.isGeneratingDiet.collectAsState()
     val settings by vm.settings.collectAsState()
     val cloudSyncState by vm.cloudSyncState.collectAsState()
@@ -121,6 +123,7 @@ fun MedLensApp(vm: MedLensViewModel = viewModel()) {
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showMedicationManager by remember { mutableStateOf(false) }
+    var showHospitalsScreen by remember { mutableStateOf(false) }
     var showSettingsScreen by remember { mutableStateOf(false) }
     var recordsInitialSubTab by remember { mutableIntStateOf(0) }
 
@@ -172,6 +175,17 @@ fun MedLensApp(vm: MedLensViewModel = viewModel()) {
             onCheckOtaUpdate = { vm.checkForOtaUpdate() },
             onDownloadOtaApk = { vm.downloadOtaApk(it) },
             onShowMessage = { vm.showMessage(it) }
+        )
+        return
+    }
+
+    if (showHospitalsScreen) {
+        HospitalsScreen(
+            hospitals = hospitals,
+            snackbarHostState = snackbarHostState,
+            onBack = { showHospitalsScreen = false },
+            onSaveHospital = { vm.saveHospital(it) },
+            onDeleteHospital = { vm.deleteHospital(it) }
         )
         return
     }
@@ -330,6 +344,7 @@ fun MedLensApp(vm: MedLensViewModel = viewModel()) {
                     activeProfile = activeProfile,
                     profileRecords = activeRecords,
                     activeReminders = activeReminders,
+                    hospitalsCount = hospitals.size,
                     savedAiDietPlan = activeDietPlan,
                     isGeneratingDiet = isGeneratingDiet,
                     hasAiReady = settings.hasAiReady,
@@ -337,6 +352,7 @@ fun MedLensApp(vm: MedLensViewModel = viewModel()) {
                         vm.generatePersonalizedDietPlan(key, label, pref)
                     },
                     onOpenMedicationManager = { showMedicationManager = true },
+                    onOpenHospitals = { showHospitalsScreen = true },
                     onOpenProfileInfo = {
                         recordsInitialSubTab = 2
                         vm.selectTab(MainTab.RECORDS)
