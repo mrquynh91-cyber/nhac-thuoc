@@ -207,8 +207,10 @@ fun MedLensApp(vm: MedLensViewModel = viewModel()) {
 
     if (activeDetail != null) {
         val record = activeDetail!!
+        val ownerProfileName = profiles.firstOrNull { it.id == record.profileId }?.name.orEmpty()
         RecordDetailScreen(
             record = record,
+            recordProfileName = ownerProfileName,
             existingReminders = activeReminders,
             settings = settings,
             isChatReplying = isChatReplying,
@@ -216,6 +218,9 @@ fun MedLensApp(vm: MedLensViewModel = viewModel()) {
             onBack = { vm.closeRecordDetail() },
             onSaveCustomReminder = { reminder ->
                 vm.saveReminder(reminder)
+            },
+            onSyncPatientInfoToProfile = {
+                vm.syncRecordPatientInfoToProfile(record)
             },
             onSendChatQuestion = { q ->
                 vm.askRecordFollowUp(record, q)

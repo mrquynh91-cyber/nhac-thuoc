@@ -277,57 +277,18 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
             )
             _isAnalyzing.value = false
             result.onSuccess { rawRecord ->
-                val info = rawRecord.extractedPatientInfo
-                val allProfiles = localStore.profiles.value
-                val extractedName = info?.fullName?.trim().orEmpty()
+                val resolution = FamilyProfile.resolveTargetProfileForScan(
+                    allProfiles = localStore.profiles.value,
+                    currentProfile = currentProfile,
+                    existingRecords = localStore.records.value,
+                    info = rawRecord.extractedPatientInfo
+                )
+                val targetProfile = resolution.targetProfile
+                val createdNewProfile = resolution.createdNewProfile
+                val updatedFields = resolution.updatedFields
 
-                var targetProfile = currentProfile
-                var createdNewProfile = false
-                var updatedFields: List<String> = emptyList()
-
-                if (info != null && info.hasAnyInfo) {
-                    if (extractedName.isNotBlank()) {
-                        val matchedExisting = allProfiles.firstOrNull { it.matchesPersonName(extractedName) }
-                        if (matchedExisting != null) {
-                            val (merged, fields) = matchedExisting.mergeExtractedPatientInfo(info)
-                            targetProfile = merged
-                            updatedFields = fields
-                            if (fields.isNotEmpty()) {
-                                localStore.upsertProfile(merged)
-                            }
-                        } else if (currentProfile.isEmptyDefaultProfile() &&
-                            localStore.records.value.none { it.profileId == currentProfile.id }
-                        ) {
-                            // Current default slot is completely blank — fill it directly!
-                            val (merged, fields) = currentProfile.mergeExtractedPatientInfo(info)
-                            targetProfile = merged
-                            updatedFields = fields
-                            localStore.upsertProfile(merged)
-                        } else {
-                            // Scanned slip belongs to a different named patient — auto-create a dedicated profile in Sổ khám!
-                            val tempProfile = FamilyProfile(
-                                name = extractedName,
-                                fullName = extractedName,
-                                relationship = "Người thân"
-                            )
-                            val (merged, fields) = tempProfile.mergeExtractedPatientInfo(info)
-                            val inferredRel = when {
-                                (merged.calculatedAge() ?: 99) < 15 -> "Con"
-                                else -> "Người thân"
-                            }
-                            targetProfile = merged.copy(relationship = inferredRel)
-                            updatedFields = (listOf("Họ tên") + fields).distinct()
-                            createdNewProfile = true
-                            localStore.upsertProfile(targetProfile)
-                        }
-                    } else {
-                        val (merged, fields) = currentProfile.mergeExtractedPatientInfo(info)
-                        targetProfile = merged
-                        updatedFields = fields
-                        if (fields.isNotEmpty()) {
-                            localStore.upsertProfile(merged)
-                        }
-                    }
+                if (createdNewProfile || updatedFields.isNotEmpty()) {
+                    localStore.upsertProfile(targetProfile)
                 }
 
                 val finalRecord = if (targetProfile.id != rawRecord.profileId) {
@@ -353,7 +314,7 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
                 val hospitalNote = savedHospital?.let { " • Đã lưu BV: ${it.name}" }.orEmpty()
                 _snackbarMessage.value = when {
                     createdNewProfile ->
-                        "✅ Đã tạo hồ sơ mới \"${targetProfile.name}\" (${updatedFields.joinToString(", ")})$hospitalNote"
+                        "✅ Đã tự động thêm người mới \"${targetProfile.name}\" (${updatedFields.joinToString(", ")})$hospitalNote"
                     updatedFields.isNotEmpty() ->
                         "✅ Đã cập nhật hồ sơ \"${targetProfile.name}\" (${updatedFields.joinToString(", ")})$hospitalNote"
                     savedHospital != null ->
@@ -366,6 +327,44 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
                 _analysisError.value = err.localizedMessage ?: "Không thể phân tích tài liệu."
             }
         }
+    }
+
+    /**
+     * Re-applies extracted patient info from an already-scanned record:
+     * updates the matching existing profile's fields or auto-creates a new family member if not found.
+     */
+    fun syncRecordPatientInfoToProfile(record: MedicalRecord) {
+        val info = record.extractedPatientInfo
+        if (info == null || !info.hasAnyInfo) {
+            _snackbarMessage.value = "Phiếu này chưa có thông tin bệnh nhân để cập nhật."
+            return
+        }
+        val currentProfile = activeProfile.value
+        val resolution = FamilyProfile.resolveTargetProfileForScan(
+            allProfiles = localStore.profiles.value,
+            currentProfile = currentProfile,
+            existingRecords = localStore.records.value.filterNot { it.id == record.id },
+            info = info
+        )
+        val targetProfile = resolution.targetProfile
+        if (resolution.createdNewProfile || resolution.updatedFields.isNotEmpty()) {
+            localStore.upsertProfile(targetProfile)
+        }
+        if (targetProfile.id != record.profileId) {
+            localStore.upsertRecord(record.copy(profileId = targetProfile.id))
+        }
+        if (targetProfile.id != currentProfile.id) {
+            localStore.updateSettings { it.copy(activeProfileId = targetProfile.id) }
+        }
+        _snackbarMessage.value = when {
+            resolution.createdNewProfile ->
+                "✅ Đã tự động thêm người mới \"${targetProfile.name}\" (${resolution.updatedFields.joinToString(", ")})"
+            resolution.updatedFields.isNotEmpty() ->
+                "✅ Đã cập nhật thông tin lên hồ sơ \"${targetProfile.name}\" (${resolution.updatedFields.joinToString(", ")})"
+            else ->
+                "Hồ sơ \"${targetProfile.name}\" đã có đầy đủ thông tin từ phiếu này."
+        }
+        triggerAutoSyncIfReady()
     }
 
     fun askRecordFollowUp(record: MedicalRecord, question: String) {

@@ -1,0 +1,240 @@
+package com.medlens.ai.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PatientProfileAutoMergeTest {
+
+    private val babySlipInfo = ExtractedPatientInfo(
+        fullName = "Đinh Nhật An",
+        dateOfBirth = "09/08/2025",
+        gender = "Nữ",
+        heightCm = "84",
+        weightKg = "8.4",
+        diagnosedConditions = "Bệnh tay chân miệng độ 1 ngày 2 - B08.4-1; Suy dinh dưỡng gầy còm mức độ nặng",
+        drugAllergies = "Không",
+        emergencyContact = "Lê Phước Thọ - 0344123572"
+    )
+
+    @Test
+    fun updatesExistingMatchingProfileInPlace_overwritingYearOnlyDobAndMissingFields() {
+        val conBong = FamilyProfile(
+            id = "custom_bong",
+            name = "con Bông",
+            fullName = "Đinh Nhật An",
+            relationship = "Con",
+            dateOfBirth = "2025",
+            birthYear = "2025",
+            gender = ""
+        )
+        val profiles = FamilyProfile.defaultProfiles() + conBong
+
+        val res = FamilyProfile.resolveTargetProfileForScan(
+            allProfiles = profiles,
+            currentProfile = conBong,
+            existingRecords = emptyList(),
+            info = babySlipInfo
+        )
+
+        assertFalse(res.createdNewProfile)
+        assertEquals("custom_bong", res.targetProfile.id)
+        assertEquals("con Bông", res.targetProfile.name)
+        assertEquals("Đinh Nhật An", res.targetProfile.fullName)
+        assertEquals("09/08/2025", res.targetProfile.dateOfBirth)
+        assertEquals("2025", res.targetProfile.birthYear)
+        assertEquals("Nữ", res.targetProfile.gender)
+        assertEquals("84", res.targetProfile.heightCm)
+        assertEquals("8.4", res.targetProfile.weightKg)
+        assertEquals("Lê Phước Thọ - 0344123572", res.targetProfile.emergencyContact)
+        assertTrue(res.targetProfile.chronicConditions.contains("tay chân miệng"))
+        assertEquals("", res.targetProfile.drugAllergies)
+    }
+
+    @Test
+    fun prioritizesCurrentProfileOverEarlierDefaultProfileWithSameName() {
+        val staleDefaultCon = FamilyProfile(
+            id = FamilyProfile.DEFAULT_CHILD_ID,
+            name = "Con",
+            fullName = "Đinh Nhật An",
+            relationship = "Con"
+        )
+        val conBong = FamilyProfile(
+            id = "custom_bong",
+            name = "con Bông",
+            fullName = "Đinh Nhật An",
+            relationship = "Con",
+            dateOfBirth = "2025",
+            birthYear = "2025"
+        )
+        val profiles = listOf(
+            FamilyProfile(id = FamilyProfile.DEFAULT_SELF_ID, name = "Tôi", relationship = "Bản thân"),
+            staleDefaultCon,
+            conBong
+        )
+
+        // Even if scanning while on con Bông
+        val resFromBong = FamilyProfile.resolveTargetProfileForScan(
+            allProfiles = profiles,
+            currentProfile = conBong,
+            existingRecords = emptyList(),
+            info = babySlipInfo
+        )
+        assertEquals("custom_bong", resFromBong.targetProfile.id)
+        assertEquals("09/08/2025", resFromBong.targetProfile.dateOfBirth)
+        assertEquals("Nữ", resFromBong.targetProfile.gender)
+
+        // Even if scanning while on Tôi, custom profile con Bông beats stale default Con
+        val resFromSelf = FamilyProfile.resolveTargetProfileForScan(
+            allProfiles = profiles,
+            currentProfile = profiles.first(),
+            existingRecords = emptyList(),
+            info = babySlipInfo
+        )
+        assertEquals("custom_bong", resFromSelf.targetProfile.id)
+        assertEquals("09/08/2025", resFromSelf.targetProfile.dateOfBirth)
+    }
+
+    @Test
+    fun accentInsensitiveMatchingMatchesAllCapsHospitalPrintout() {
+        val conBong = FamilyProfile(
+            id = "custom_bong",
+            name = "con Bông",
+            fullName = "Đinh Nhật An",
+            relationship = "Con"
+        )
+        val accentlessInfo = babySlipInfo.copy(fullName = "DINH NHAT AN")
+
+        val res = FamilyProfile.resolveTargetProfileForScan(
+            allProfiles = listOf(conBong),
+            currentProfile = conBong,
+            existingRecords = emptyList(),
+            info = accentlessInfo
+        )
+        assertFalse(res.createdNewProfile)
+        assertEquals("custom_bong", res.targetProfile.id)
+        // Keeps accented fullName instead of downgrading to accentless
+        assertEquals("Đinh Nhật An", res.targetProfile.fullName)
+    }
+
+    @Test
+    fun surnameProfileNeverFalselyMatchesChildWithSameSurname() {
+        val dad = FamilyProfile(
+            id = FamilyProfile.DEFAULT_SELF_ID,
+            name = "Đinh",
+            fullName = "Đinh Văn Quỳnh",
+            relationship = "Bản thân",
+            birthYear = "1991",
+            gender = "Nam"
+        )
+        assertFalse(dad.matchesPersonName("Đinh Nhật An"))
+
+        val res = FamilyProfile.resolveTargetProfileForScan(
+            allProfiles = listOf(dad),
+            currentProfile = dad,
+            existingRecords = emptyList(),
+            info = babySlipInfo
+        )
+
+        assertTrue(res.createdNewProfile)
+        assertNotEquals(dad.id, res.targetProfile.id)
+        assertEquals("Đinh Nhật An", res.targetProfile.name)
+        assertEquals("Đinh Nhật An", res.targetProfile.fullName)
+        assertEquals("09/08/2025", res.targetProfile.dateOfBirth)
+        assertEquals("Nữ", res.targetProfile.gender)
+        assertEquals("Con", res.targetProfile.relationship)
+    }
+
+    @Test
+    fun adoptsUnnamedActiveProfileWhenBirthYearMatches() {
+        val unnamedBong = FamilyProfile(
+            id = "custom_bong",
+            name = "con Bông",
+            fullName = "",
+            relationship = "Con",
+            dateOfBirth = "2025",
+            birthYear = "2025"
+        )
+
+        val res = FamilyProfile.resolveTargetProfileForScan(
+            allProfiles = listOf(unnamedBong),
+            currentProfile = unnamedBong,
+            existingRecords = emptyList(),
+            info = babySlipInfo
+        )
+
+        assertFalse(res.createdNewProfile)
+        assertEquals("custom_bong", res.targetProfile.id)
+        assertEquals("con Bông", res.targetProfile.name)
+        assertEquals("Đinh Nhật An", res.targetProfile.fullName)
+        assertEquals("09/08/2025", res.targetProfile.dateOfBirth)
+        assertEquals("Nữ", res.targetProfile.gender)
+        assertEquals("84", res.targetProfile.heightCm)
+        assertEquals("8.4", res.targetProfile.weightKg)
+    }
+
+    @Test
+    fun autoCreatesNewPersonWhenNotPresentInAnyProfile() {
+        val self = FamilyProfile(
+            id = FamilyProfile.DEFAULT_SELF_ID,
+            name = "Tôi",
+            fullName = "Lê Phước Thọ",
+            relationship = "Bản thân",
+            birthYear = "1991",
+            gender = "Nam"
+        )
+        val mom = FamilyProfile(
+            id = "custom_mom",
+            name = "Mẹ Dâu",
+            fullName = "Nguyễn Thị Dâu",
+            relationship = "Vợ",
+            birthYear = "1993",
+            gender = "Nữ"
+        )
+
+        val res = FamilyProfile.resolveTargetProfileForScan(
+            allProfiles = listOf(self, mom),
+            currentProfile = self,
+            existingRecords = emptyList(),
+            info = babySlipInfo
+        )
+
+        assertTrue(res.createdNewProfile)
+        assertEquals("Đinh Nhật An", res.targetProfile.name)
+        assertEquals("Đinh Nhật An", res.targetProfile.fullName)
+        assertEquals("09/08/2025", res.targetProfile.dateOfBirth)
+        assertEquals("Nữ", res.targetProfile.gender)
+        assertEquals("84", res.targetProfile.heightCm)
+        assertEquals("8.4", res.targetProfile.weightKg)
+    }
+
+    @Test
+    fun overwritesOldVitalsAndDobWithNewerScannedValues() {
+        val existing = FamilyProfile(
+            id = "custom_bong",
+            name = "con Bông",
+            fullName = "Đinh Nhật An",
+            dateOfBirth = "01/01/2025",
+            birthYear = "2025",
+            gender = "Nam",
+            heightCm = "78",
+            weightKg = "7.5",
+            emergencyContact = "0900000000"
+        )
+
+        val (merged, updated) = existing.mergeExtractedPatientInfo(babySlipInfo)
+
+        assertEquals("09/08/2025", merged.dateOfBirth)
+        assertEquals("Nữ", merged.gender)
+        assertEquals("84", merged.heightCm)
+        assertEquals("8.4", merged.weightKg)
+        assertEquals("Lê Phước Thọ - 0344123572", merged.emergencyContact)
+        assertTrue(updated.contains("Ngày sinh"))
+        assertTrue(updated.contains("Giới tính"))
+        assertTrue(updated.contains("Chiều cao"))
+        assertTrue(updated.contains("Cân nặng"))
+        assertTrue(updated.contains("Người thân/SĐT"))
+    }
+}

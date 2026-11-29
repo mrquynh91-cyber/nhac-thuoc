@@ -66,6 +66,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -541,12 +542,14 @@ fun MedicalDisclaimerCard(disclaimer: String) {
 @Composable
 fun RecordDetailScreen(
     record: MedicalRecord,
+    recordProfileName: String = "",
     existingReminders: List<MedicationReminder>,
     settings: AppSettings,
     isChatReplying: Boolean,
     snackbarHostState: SnackbarHostState,
     onBack: () -> Unit,
     onSaveCustomReminder: (MedicationReminder) -> Unit,
+    onSyncPatientInfoToProfile: () -> Unit = {},
     onSendChatQuestion: (String) -> Unit,
     onTranscribeVoiceToText: (File, (String) -> Unit) -> Unit,
     onShowMessage: (String) -> Unit
@@ -887,12 +890,18 @@ fun RecordDetailScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Person, contentDescription = null, tint = InfoBlue)
                                 Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "Thông tin bệnh nhân (đã tự lưu vào Sổ khám)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = InfoBlue
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (recordProfileName.isNotBlank()) {
+                                            "Thông tin bệnh nhân • Hồ sơ: $recordProfileName"
+                                        } else {
+                                            "Thông tin bệnh nhân (đã tự lưu vào Sổ khám)"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = InfoBlue
+                                    )
+                                }
                             }
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -920,6 +929,12 @@ fun RecordDetailScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedText
                                 )
+                            }
+                            OutlinedButton(
+                                onClick = onSyncPatientInfoToProfile,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text("Cập nhật thông tin này vào Sổ khám")
                             }
                         }
                     }

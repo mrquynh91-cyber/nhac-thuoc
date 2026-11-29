@@ -238,7 +238,7 @@ class LocalMedicalStore(private val context: Context) {
     fun upsertProfile(profile: FamilyProfile) {
         synchronized(lock) {
             deletedProfileIds.remove(profile.id)
-            val stamped = profile.copy(updatedAt = maxOf(profile.updatedAt, System.currentTimeMillis()))
+            val stamped = profile.copy(updatedAt = maxOf(profile.updatedAt + 1L, System.currentTimeMillis()))
             val existingIndex = _profiles.value.indexOfFirst { it.id == stamped.id }
             val updated = _profiles.value.toMutableList()
             if (existingIndex >= 0) {

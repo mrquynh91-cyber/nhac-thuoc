@@ -507,18 +507,18 @@ private fun BasicProfileInfoSubTab(
     onSaveBhytImage: (FamilyProfile, Uri) -> Unit
 ) {
     val context = LocalContext.current
-    var name by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.name) }
-    var fullName by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.fullName) }
-    var dateOfBirth by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.dateOfBirth.ifBlank { profile.birthYear }) }
-    var gender by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.gender) }
-    var heightCm by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.heightCm) }
-    var weightKg by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.weightKg) }
-    var bloodType by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.bloodType) }
-    var bloodPressure by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.bloodPressure) }
-    var drugAllergies by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.drugAllergies) }
-    var chronicConditions by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.chronicConditions) }
-    var bhytNumber by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.bhytCardNumber) }
-    var emergencyContact by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.emergencyContact) }
+    var name by remember(profile) { mutableStateOf(profile.name) }
+    var fullName by remember(profile) { mutableStateOf(profile.fullName) }
+    var dateOfBirth by remember(profile) { mutableStateOf(profile.dateOfBirth.ifBlank { profile.birthYear }) }
+    var gender by remember(profile) { mutableStateOf(profile.gender) }
+    var heightCm by remember(profile) { mutableStateOf(profile.heightCm) }
+    var weightKg by remember(profile) { mutableStateOf(profile.weightKg) }
+    var bloodType by remember(profile) { mutableStateOf(profile.bloodType) }
+    var bloodPressure by remember(profile) { mutableStateOf(profile.bloodPressure) }
+    var drugAllergies by remember(profile) { mutableStateOf(profile.drugAllergies) }
+    var chronicConditions by remember(profile) { mutableStateOf(profile.chronicConditions) }
+    var bhytNumber by remember(profile) { mutableStateOf(profile.bhytCardNumber) }
+    var emergencyContact by remember(profile) { mutableStateOf(profile.emergencyContact) }
 
     val draftProfile = remember(name, dateOfBirth, gender, heightCm, weightKg) {
         profile.copy(
@@ -864,6 +864,7 @@ private fun AddFamilyMemberDialog(
     onSave: (FamilyProfile) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
+    var fullName by remember { mutableStateOf("") }
     var relationship by remember { mutableStateOf("Người thân") }
     var dateOfBirth by remember { mutableStateOf("") }
     var gender by remember { mutableStateOf("") }
@@ -878,7 +879,15 @@ private fun AddFamilyMemberDialog(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Tên gọi *") },
-                    placeholder = { Text("Ví dụ: Bà Nội, Bé Bi...") },
+                    placeholder = { Text("Ví dụ: con Bông, Bà Nội...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = fullName,
+                    onValueChange = { fullName = it },
+                    label = { Text("Họ và tên đầy đủ (để khớp khi quét)") },
+                    placeholder = { Text("Ví dụ: Đinh Nhật An") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -922,6 +931,7 @@ private fun AddFamilyMemberDialog(
                         onSave(
                             FamilyProfile(
                                 name = name.trim(),
+                                fullName = fullName.trim(),
                                 relationship = relationship.ifBlank { "Người thân" },
                                 dateOfBirth = dateOfBirth.trim(),
                                 birthYear = extractedYear,

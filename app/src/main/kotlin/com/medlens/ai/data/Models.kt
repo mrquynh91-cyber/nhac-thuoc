@@ -1,6 +1,7 @@
 package com.medlens.ai.data
 
 import kotlinx.serialization.Serializable
+import java.text.Normalizer
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.util.UUID
@@ -174,8 +175,10 @@ data class FamilyProfile(
     }
 
     /**
-     * Safely merges patient info extracted from a scanned medical record into this profile.
-     * Returns the updated profile and the Vietnamese names of fields that were updated.
+     * Merges patient info extracted from a scanned medical record into this profile.
+     * Newer valid scanned values update/overwrite old values (e.g. year-only DOB -> full dd/MM/yyyy,
+     * empty/old gender, height, weight, blood pressure, BHYT, emergency contact) while appending
+     * unique diagnoses and drug allergies.
      */
     fun mergeExtractedPatientInfo(info: ExtractedPatientInfo?): Pair<FamilyProfile, List<String>> {
         if (info == null || !info.hasAnyInfo) return this to emptyList()
@@ -188,53 +191,62 @@ data class FamilyProfile(
             val existingItems = existing.split(",", ";", "\n")
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
-            val existingLower = existingItems.map { it.lowercase() }
+            val existingLower = existingItems.map { stripVietnameseAccents(it) }
             val newItems = cleanIncoming.split(",", ";", "\n")
                 .map { it.trim() }
                 .filter { item ->
-                    item.isNotBlank() && existingLower.none { it.contains(item.lowercase()) || item.lowercase().contains(it) }
+                    val norm = stripVietnameseAccents(item)
+                    norm.isNotBlank() && existingLower.none { it.contains(norm) || norm.contains(it) }
                 }
             if (newItems.isEmpty()) return null
             return (existingItems + newItems).joinToString(", ")
         }
 
-        val cleanFullName = info.fullName.trim()
-        if (cleanFullName.isNotBlank() && next.fullName.isBlank()) {
-            next = next.copy(fullName = cleanFullName)
-            updatedLabels.add("Họ tên")
-        }
-
-        val cleanDob = info.dateOfBirth.trim()
-        if (cleanDob.isNotBlank()) {
-            val isFullDate = Regex("^\\d{1,2}[/\\-.]\\d{1,2}[/\\-.]\\d{4}$").matches(cleanDob)
-            val yearOnly = Regex("(\\d{4})").find(cleanDob)?.groupValues?.get(1).orEmpty()
-            val shouldUpdateDob = next.dateOfBirth.isBlank() ||
-                (isFullDate && !Regex("^\\d{1,2}[/\\-.]\\d{1,2}[/\\-.]\\d{4}$").matches(next.dateOfBirth))
-            if (shouldUpdateDob) {
-                next = next.copy(
-                    dateOfBirth = cleanDob,
-                    birthYear = yearOnly.ifBlank { next.birthYear }
-                )
-                updatedLabels.add("Ngày sinh")
-            } else if (yearOnly.isNotBlank() && next.birthYear.isBlank()) {
-                next = next.copy(birthYear = yearOnly)
-                updatedLabels.add("Năm sinh")
+        val cleanFullName = info.fullName.trim().replace(Regex("\\s+"), " ")
+        if (cleanFullName.isNotBlank()) {
+            val samePersonAccentUpgrade = next.fullName.isNotBlank() &&
+                stripVietnameseAccents(next.fullName) == stripVietnameseAccents(cleanFullName) &&
+                normalizePersonName(next.fullName) != normalizePersonName(cleanFullName) &&
+                hasVietnameseDiacritics(cleanFullName) &&
+                !hasVietnameseDiacritics(next.fullName)
+            if (next.fullName.isBlank() || samePersonAccentUpgrade) {
+                next = next.copy(fullName = cleanFullName)
+                updatedLabels.add("Họ tên")
             }
         }
 
-        val rawGender = info.gender.trim().lowercase()
-        val normalizedGender = when {
-            rawGender == "nam" || rawGender == "male" || rawGender == "m" -> "Nam"
-            rawGender == "nữ" || rawGender == "nu" || rawGender == "female" || rawGender == "f" -> "Nữ"
-            else -> ""
+        val rawDob = info.dateOfBirth.trim()
+        if (rawDob.isNotBlank()) {
+            val fullDateMatch = Regex("(\\d{1,2})[/\\-.](\\d{1,2})[/\\-.](\\d{4})").find(rawDob)
+            if (fullDateMatch != null) {
+                val dd = fullDateMatch.groupValues[1].padStart(2, '0')
+                val mm = fullDateMatch.groupValues[2].padStart(2, '0')
+                val yyyy = fullDateMatch.groupValues[3]
+                val formattedDate = "$dd/$mm/$yyyy"
+                if (formattedDate != next.dateOfBirth.trim() || yyyy != next.birthYear.trim()) {
+                    next = next.copy(
+                        dateOfBirth = formattedDate,
+                        birthYear = yyyy
+                    )
+                    updatedLabels.add("Ngày sinh")
+                }
+            } else {
+                val yearOnly = Regex("\\b(19\\d{2}|20\\d{2})\\b").find(rawDob)?.groupValues?.get(1).orEmpty()
+                if (yearOnly.isNotBlank() && next.dateOfBirth.isBlank() && yearOnly != next.birthYear.trim()) {
+                    next = next.copy(birthYear = yearOnly)
+                    updatedLabels.add("Năm sinh")
+                }
+            }
         }
-        if (normalizedGender.isNotBlank() && next.gender.isBlank()) {
+
+        val normalizedGender = normalizeGenderValue(info.gender)
+        if (normalizedGender.isNotBlank() && normalizedGender != next.gender.trim()) {
             next = next.copy(gender = normalizedGender)
             updatedLabels.add("Giới tính")
         }
 
         val cleanHeight = Regex("\\d{2,3}(\\.\\d)?").find(info.heightCm.replace(",", "."))?.value.orEmpty()
-        if (cleanHeight.isNotBlank() && cleanHeight != next.heightCm) {
+        if (cleanHeight.isNotBlank() && cleanHeight != next.heightCm.trim()) {
             val hVal = cleanHeight.toDoubleOrNull()
             if (hVal != null && hVal in 40.0..240.0) {
                 next = next.copy(heightCm = cleanHeight)
@@ -242,35 +254,43 @@ data class FamilyProfile(
             }
         }
 
-        val cleanWeight = Regex("\\d{1,3}(\\.\\d)?").find(info.weightKg.replace(",", "."))?.value.orEmpty()
-        if (cleanWeight.isNotBlank() && cleanWeight != next.weightKg) {
+        val cleanWeight = Regex("\\d{1,3}(\\.\\d{1,2})?").find(info.weightKg.replace(",", "."))?.value.orEmpty()
+        if (cleanWeight.isNotBlank() && cleanWeight != next.weightKg.trim()) {
             val wVal = cleanWeight.toDoubleOrNull()
-            if (wVal != null && wVal in 2.0..250.0) {
+            if (wVal != null && wVal in 1.5..250.0) {
                 next = next.copy(weightKg = cleanWeight)
                 updatedLabels.add("Cân nặng")
             }
         }
 
         val cleanBp = info.bloodPressure.trim()
-        if (cleanBp.isNotBlank() && cleanBp != next.bloodPressure) {
+        if (cleanBp.isNotBlank() && cleanBp != "-" && cleanBp != next.bloodPressure.trim()) {
             next = next.copy(bloodPressure = cleanBp)
             updatedLabels.add("Huyết áp")
         }
 
         val cleanBloodType = info.bloodType.trim()
-        if (cleanBloodType.isNotBlank() && (next.bloodType.isBlank() || next.bloodType == "Chưa cập nhật")) {
+        val isPlaceholderBlood = cleanBloodType.isBlank() ||
+            cleanBloodType.equals("chưa cập nhật", ignoreCase = true) ||
+            cleanBloodType.equals("không rõ", ignoreCase = true) ||
+            cleanBloodType == "-"
+        if (!isPlaceholderBlood && cleanBloodType != next.bloodType.trim()) {
             next = next.copy(bloodType = cleanBloodType)
             updatedLabels.add("Nhóm máu")
         }
 
         val cleanBhyt = info.bhytCardNumber.trim()
-        if (cleanBhyt.isNotBlank() && next.bhytCardNumber.isBlank()) {
+        val isPlaceholderBhyt = cleanBhyt.isBlank() ||
+            cleanBhyt.equals("không", ignoreCase = true) ||
+            cleanBhyt.equals("không có", ignoreCase = true) ||
+            cleanBhyt == "-"
+        if (!isPlaceholderBhyt && cleanBhyt != next.bhytCardNumber.trim()) {
             next = next.copy(bhytCardNumber = cleanBhyt)
             updatedLabels.add("Số BHYT")
         }
 
         val cleanEmergency = info.emergencyContact.trim()
-        if (cleanEmergency.isNotBlank() && next.emergencyContact.isBlank()) {
+        if (cleanEmergency.isNotBlank() && cleanEmergency != "-" && cleanEmergency != next.emergencyContact.trim()) {
             next = next.copy(emergencyContact = cleanEmergency)
             updatedLabels.add("Người thân/SĐT")
         }
@@ -296,13 +316,17 @@ data class FamilyProfile(
         return next to updatedLabels
     }
 
+    /**
+     * Exact accent-insensitive full-name matching against [fullName] or [name].
+     * Never matches partial family surnames (e.g. "Đinh" will NOT falsely match "Đinh Nhật An").
+     */
     fun matchesPersonName(candidateFullName: String): Boolean {
-        val target = normalizePersonName(candidateFullName)
+        val target = stripVietnameseAccents(candidateFullName)
         if (target.isBlank()) return false
-        val ownFull = normalizePersonName(fullName)
-        val ownShort = normalizePersonName(name)
-        return (ownFull.isNotBlank() && (ownFull == target || ownFull.contains(target) || target.contains(ownFull))) ||
-            (ownShort.isNotBlank() && ownShort.length >= 4 && (ownShort == target || target.contains(ownShort)))
+        val ownFull = stripVietnameseAccents(fullName)
+        val ownShort = stripVietnameseAccents(name)
+        return (ownFull.isNotBlank() && ownFull == target) ||
+            (ownShort.isNotBlank() && ownShort == target)
     }
 
     fun isEmptyDefaultProfile(): Boolean {
@@ -315,9 +339,154 @@ data class FamilyProfile(
             bhytCardNumber.isBlank()
     }
 
+    /**
+     * Returns true when this profile has not been assigned a [fullName] yet and either:
+     * - is completely blank with no existing records, OR
+     * - shares the exact same birth year as [info] with no conflicting gender (e.g. manually
+     *   created "con Bông" with birthYear = "2025" receiving a scan for "Đinh Nhật An" born 09/08/2025).
+     */
+    fun canAdoptUnnamedPatient(info: ExtractedPatientInfo, hasExistingRecords: Boolean): Boolean {
+        if (fullName.isNotBlank()) return false
+        if (isEmptyDefaultProfile() && !hasExistingRecords) return true
+
+        val ownYear = Regex("\\b(19\\d{2}|20\\d{2})\\b")
+            .find(resolvedBirthDate())?.groupValues?.get(1).orEmpty()
+        val incomingYear = Regex("\\b(19\\d{2}|20\\d{2})\\b")
+            .find(info.dateOfBirth)?.groupValues?.get(1).orEmpty()
+        val incomingGender = normalizeGenderValue(info.gender)
+        val genderConflicts = gender.isNotBlank() &&
+            incomingGender.isNotBlank() &&
+            !gender.equals(incomingGender, ignoreCase = true)
+
+        return ownYear.isNotBlank() && incomingYear.isNotBlank() && ownYear == incomingYear && !genderConflicts
+    }
+
     companion object {
         fun normalizePersonName(raw: String): String =
-            raw.trim().lowercase().replace(Regex("\\s+"), " ")
+            Normalizer.normalize(raw, Normalizer.Form.NFC)
+                .trim()
+                .lowercase()
+                .replace(Regex("\\s+"), " ")
+
+        fun stripVietnameseAccents(raw: String): String {
+            val lowered = normalizePersonName(raw)
+                .replace('đ', 'd')
+                .replace('Đ', 'd')
+            val decomposed = Normalizer.normalize(lowered, Normalizer.Form.NFD)
+            return decomposed
+                .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+        }
+
+        fun hasVietnameseDiacritics(raw: String): Boolean =
+            normalizePersonName(raw) != stripVietnameseAccents(raw)
+
+        fun normalizeGenderValue(raw: String): String {
+            val g = stripVietnameseAccents(raw)
+            return when {
+                g == "nam" || g == "male" || g == "m" -> "Nam"
+                g == "nu" || g == "female" || g == "f" -> "Nữ"
+                else -> ""
+            }
+        }
+
+        fun isDefaultProfileId(id: String): Boolean =
+            id == DEFAULT_SELF_ID || id == DEFAULT_MOM_ID || id == DEFAULT_DAD_ID || id == DEFAULT_CHILD_ID
+
+        data class ScanProfileResolution(
+            val targetProfile: FamilyProfile,
+            val updatedFields: List<String>,
+            val createdNewProfile: Boolean
+        )
+
+        /**
+         * Resolves which family profile a scanned record belongs to:
+         * 1. Prefer [currentProfile] if its fullName/name matches the extracted patient name.
+         * 2. Otherwise search all existing profiles (preferring custom user profiles, exact fullName matches,
+         *    and most recently updated profiles) and update the matched profile in-place.
+         * 3. If no existing profile matches by name, check if [currentProfile] is an unnamed profile
+         *    that clearly represents this patient (blank slot or matching birth year).
+         * 4. Otherwise auto-create a brand new [FamilyProfile] (same as pressing "+ Thêm người").
+         */
+        fun resolveTargetProfileForScan(
+            allProfiles: List<FamilyProfile>,
+            currentProfile: FamilyProfile,
+            existingRecords: List<MedicalRecord>,
+            info: ExtractedPatientInfo?
+        ): ScanProfileResolution {
+            if (info == null || !info.hasAnyInfo) {
+                return ScanProfileResolution(
+                    targetProfile = currentProfile,
+                    updatedFields = emptyList(),
+                    createdNewProfile = false
+                )
+            }
+
+            val extractedName = info.fullName.trim().replace(Regex("\\s+"), " ")
+            if (extractedName.isBlank()) {
+                val (merged, fields) = currentProfile.mergeExtractedPatientInfo(info)
+                return ScanProfileResolution(
+                    targetProfile = merged,
+                    updatedFields = fields,
+                    createdNewProfile = false
+                )
+            }
+
+            // 1. Always prioritize the currently selected profile if its name matches!
+            val matchedExisting: FamilyProfile? = if (currentProfile.matchesPersonName(extractedName)) {
+                currentProfile
+            } else {
+                val targetKey = stripVietnameseAccents(extractedName)
+                allProfiles
+                    .filter { it.matchesPersonName(extractedName) }
+                    .sortedWith(
+                        compareByDescending<FamilyProfile> { !isDefaultProfileId(it.id) }
+                            .thenByDescending { stripVietnameseAccents(it.fullName) == targetKey }
+                            .thenByDescending { it.updatedAt }
+                    )
+                    .firstOrNull()
+            }
+
+            if (matchedExisting != null) {
+                val (merged, fields) = matchedExisting.mergeExtractedPatientInfo(info)
+                return ScanProfileResolution(
+                    targetProfile = merged,
+                    updatedFields = fields,
+                    createdNewProfile = false
+                )
+            }
+
+            // 2. If active profile has no fullName yet and is empty or shares birth year, adopt directly
+            val hasRecordsForCurrent = existingRecords.any { it.profileId == currentProfile.id }
+            if (currentProfile.canAdoptUnnamedPatient(info, hasRecordsForCurrent)) {
+                val (merged, fields) = currentProfile.mergeExtractedPatientInfo(info)
+                return ScanProfileResolution(
+                    targetProfile = merged,
+                    updatedFields = fields,
+                    createdNewProfile = false
+                )
+            }
+
+            // 3. No matching person exists -> automatically create a new profile!
+            val tempProfile = FamilyProfile(
+                name = extractedName,
+                fullName = extractedName,
+                relationship = "Người thân"
+            )
+            val (merged, fields) = tempProfile.mergeExtractedPatientInfo(info)
+            val inferredRel = when {
+                (merged.calculatedAge() ?: 99) < 15 -> "Con"
+                else -> "Người thân"
+            }
+            val finalNewProfile = merged.copy(relationship = inferredRel)
+            return ScanProfileResolution(
+                targetProfile = finalNewProfile,
+                updatedFields = (listOf("Họ tên") + fields).distinct(),
+                createdNewProfile = true
+            )
+        }
+
         const val DEFAULT_SELF_ID = "profile_self"
         const val DEFAULT_MOM_ID = "profile_mom"
         const val DEFAULT_DAD_ID = "profile_dad"
