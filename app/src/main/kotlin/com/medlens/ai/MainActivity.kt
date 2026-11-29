@@ -62,6 +62,14 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        // Keep all active medication alarms freshly armed whenever user opens/returns to the app
+        (application as? MedLensApplication)?.let { app ->
+            app.reminderScheduler.rescheduleAll(app.localStore.reminders.value)
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

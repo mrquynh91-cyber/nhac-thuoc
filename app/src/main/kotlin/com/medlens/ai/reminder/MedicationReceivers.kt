@@ -1,8 +1,10 @@
 package com.medlens.ai.reminder
 
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import androidx.core.app.NotificationManagerCompat
 import com.medlens.ai.MedLensApplication
 import com.medlens.ai.data.IntakeStatus
@@ -18,15 +20,28 @@ class MedicationAlarmReceiver : BroadcastReceiver() {
             ?: return
         val isSnooze = intent.getBooleanExtra(MedicationReminderScheduler.EXTRA_IS_SNOOZE, false)
 
-        val store = (context.applicationContext as? MedLensApplication)?.localStore
-            ?: LocalMedicalStore(context.applicationContext)
+        val appCtx = context.applicationContext
+        val wakeLock = runCatching {
+            val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "medlens:medication_alarm")?.apply {
+                setReferenceCounted(false)
+                acquire(25_000L)
+            }
+        }.getOrNull()
+
+        val store = (appCtx as? MedLensApplication)?.localStore
+            ?: LocalMedicalStore(appCtx)
+        val scheduler = MedicationReminderScheduler(appCtx)
 
         val matchingReminders = store.reminders.value
             .filter { it.isActive && it.times.contains(scheduledTime) }
 
         if (matchingReminders.isNotEmpty()) {
+            if (!isSnooze) {
+                scheduler.markSlotFiredToday(scheduledTime)
+            }
             MedicationNotificationHelper.showGroupedReminderNotification(
-                context = context,
+                context = appCtx,
                 scheduledTime = scheduledTime,
                 remindersInSlot = matchingReminders,
                 isDemoTest = false
@@ -34,18 +49,19 @@ class MedicationAlarmReceiver : BroadcastReceiver() {
         }
 
         if (!isSnooze && matchingReminders.isNotEmpty()) {
-            MedicationReminderScheduler(context).scheduleTimeSlot(
+            scheduler.scheduleTimeSlot(
                 timeStr = scheduledTime,
                 forceNextDay = true
             )
         }
 
         val settings = store.settings.value
-        if (matchingReminders.isNotEmpty() &&
+        val shouldSendTelegram = matchingReminders.isNotEmpty() &&
             settings.telegramEnabled &&
             settings.telegramNotifyOnDue &&
             settings.hasTelegramConfigured
-        ) {
+
+        if (shouldSendTelegram) {
             val profileMap = store.profiles.value.associateBy { it.id }
             val pendingResult = goAsync()
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
@@ -58,9 +74,12 @@ class MedicationAlarmReceiver : BroadcastReceiver() {
                         isDemoTest = false
                     )
                 } finally {
+                    runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                     pendingResult.finish()
                 }
             }
+        } else {
+            runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
         }
     }
 }
@@ -71,8 +90,9 @@ class MedicationActionReceiver : BroadcastReceiver() {
             ?: return
         val notificationId = intent.getIntExtra(MedicationNotificationHelper.EXTRA_NOTIFICATION_ID, 0)
 
-        val store = (context.applicationContext as? MedLensApplication)?.localStore
-            ?: LocalMedicalStore(context.applicationContext)
+        val appCtx = context.applicationContext
+        val store = (appCtx as? MedLensApplication)?.localStore
+            ?: LocalMedicalStore(appCtx)
         val settings = store.settings.value
         val profileMap = store.profiles.value.associateBy { it.id }
         val matching = store.reminders.value.filter { it.isActive && it.times.contains(scheduledTime) }
@@ -110,7 +130,7 @@ class MedicationActionReceiver : BroadcastReceiver() {
             }
 
             MedicationNotificationHelper.ACTION_SNOOZE_GROUP_15 -> {
-                MedicationReminderScheduler(context.applicationContext).scheduleGroupSnooze(
+                MedicationReminderScheduler(appCtx).scheduleGroupSnooze(
                     scheduledTime = scheduledTime,
                     delayMinutes = 15
                 )
@@ -145,13 +165,20 @@ class MedicationActionReceiver : BroadcastReceiver() {
 
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
-            intent.action != Intent.ACTION_LOCKED_BOOT_COMPLETED
-        ) {
-            return
-        }
-        val store = (context.applicationContext as? MedLensApplication)?.localStore
-            ?: LocalMedicalStore(context.applicationContext)
-        MedicationReminderScheduler(context.applicationContext).rescheduleAll(store.reminders.value)
+        val action = intent.action ?: return
+        val allowedActions = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_LOCKED_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
+        )
+        if (action !in allowedActions) return
+
+        val appCtx = context.applicationContext
+        val store = (appCtx as? MedLensApplication)?.localStore
+            ?: LocalMedicalStore(appCtx)
+        MedicationReminderScheduler(appCtx).rescheduleAll(store.reminders.value)
     }
 }

@@ -1,7 +1,11 @@
 package com.medlens.ai.ui.screens
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -26,6 +30,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -48,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,15 +65,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.medlens.ai.data.AppSettings
 import com.medlens.ai.data.FamilyProfile
 import com.medlens.ai.data.MedicationReminder
 import com.medlens.ai.reminder.MedicationNotificationHelper
+import com.medlens.ai.reminder.MedicationReminderScheduler
 import com.medlens.ai.ui.components.AddEditMedicationReminderDialog
 import com.medlens.ai.ui.theme.AlertRed
 import com.medlens.ai.ui.theme.InfoBlue
 import com.medlens.ai.ui.theme.InfoBlueBg
 import com.medlens.ai.ui.theme.MutedText
+import com.medlens.ai.ui.theme.NormalGreen
+import com.medlens.ai.ui.theme.NormalGreenBg
 import com.medlens.ai.ui.theme.TealPrimary
 import com.medlens.ai.ui.theme.WarningAmber
 import com.medlens.ai.ui.theme.WarningAmberBg
@@ -85,14 +98,34 @@ fun MedicationManagerScreen(
     onSendTestNotification: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scheduler = remember(context) { MedicationReminderScheduler(context) }
+
     var hasNotifPermission by remember {
         mutableStateOf(MedicationNotificationHelper.hasNotificationPermission(context))
     }
+    var canExactAlarm by remember { mutableStateOf(scheduler.canScheduleExactAlarms()) }
+    var ignoringBattery by remember { mutableStateOf(scheduler.isIgnoringBatteryOptimizations()) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotifPermission = MedicationNotificationHelper.hasNotificationPermission(context)
+                canExactAlarm = scheduler.canScheduleExactAlarms()
+                ignoringBattery = scheduler.isIgnoringBatteryOptimizations()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasNotifPermission = granted
     }
+
+    val nextAlarmLabel = remember(reminders) { scheduler.nextScheduledSummary(reminders) }
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingReminder by remember { mutableStateOf<MedicationReminder?>(null) }
@@ -180,6 +213,95 @@ fun MedicationManagerScreen(
                                 }
                             ) {
                                 Text("Cấp quyền")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Alarm reliability health card (Exact Alarm + Battery Optimization + Next Fire Time)
+            item {
+                val allReady = hasNotifPermission && canExactAlarm && ignoringBattery
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (allReady) NormalGreenBg.copy(alpha = 0.55f) else WarningAmberBg
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (allReady) NormalGreen.copy(alpha = 0.4f) else WarningAmber.copy(alpha = 0.45f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (allReady) Icons.Default.CheckCircle else Icons.Default.BatteryChargingFull,
+                                contentDescription = null,
+                                tint = if (allReady) NormalGreen else WarningAmber,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (allReady) {
+                                        "Báo thức đúng giờ đã sẵn sàng"
+                                    } else {
+                                        "Cần cấp quyền để báo thức không bị bỏ lỡ qua đêm"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (allReady) NormalGreen else Color(0xFF78350F)
+                                )
+                                if (nextAlarmLabel != null) {
+                                    Text(
+                                        text = "Lần nhắc tiếp theo: $nextAlarmLabel",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (allReady) TealPrimary else Color(0xFF92400E)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!canExactAlarm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                                data = Uri.parse("package:${context.packageName}")
+                                            }
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Bật quyền Báo thức chính xác")
+                            }
+                        }
+
+                        if (!ignoringBattery) {
+                            @SuppressLint("BatteryLife")
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                                data = Uri.parse("package:${context.packageName}")
+                                            }
+                                        )
+                                    }.onFailure {
+                                        runCatching {
+                                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Bỏ tối ưu pin (để báo thức & Telegram chạy nền ổn định)")
                             }
                         }
                     }
