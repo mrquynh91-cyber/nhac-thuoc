@@ -101,6 +101,7 @@ fun MedLensApp(vm: MedLensViewModel = viewModel()) {
     val profiles by vm.profiles.collectAsState()
     val activeProfile by vm.activeProfile.collectAsState()
     val activeRecords by vm.activeProfileRecords.collectAsState()
+    val allReminders by vm.reminders.collectAsState()
     val activeReminders by vm.activeProfileReminders.collectAsState()
     val activeTodayDoses by vm.activeProfileTodayDoses.collectAsState()
     val activeTrends by vm.activeProfileTrends.collectAsState()
@@ -208,10 +209,11 @@ fun MedLensApp(vm: MedLensViewModel = viewModel()) {
     if (activeDetail != null) {
         val record = activeDetail!!
         val ownerProfileName = profiles.firstOrNull { it.id == record.profileId }?.name.orEmpty()
+        val recordOwnerReminders = allReminders.filter { it.profileId == record.profileId }
         RecordDetailScreen(
             record = record,
             recordProfileName = ownerProfileName,
-            existingReminders = activeReminders,
+            existingReminders = recordOwnerReminders,
             settings = settings,
             isChatReplying = isChatReplying,
             snackbarHostState = snackbarHostState,
@@ -321,9 +323,9 @@ fun MedLensApp(vm: MedLensViewModel = viewModel()) {
                     onSelectProfile = { vm.selectProfile(it) },
                     onSaveProfile = { vm.saveProfile(it) },
                     onSaveBhytImage = { prof, uri -> vm.saveBhytImage(prof, uri) },
-                    onSyncProfilesFromRecords = { vm.syncAllProfilesFromScannedRecords() },
+                    onSyncProfilesFromRecords = { vm.syncActiveProfileFromOwnRecords() },
                     onOpenRecord = { vm.openRecordDetail(it) },
-                    onLoadSampleLabWithTrend = { vm.loadSampleLabWithTrend() },
+                    onNavigateToScan = { vm.selectTab(MainTab.SCAN) },
                     onOpenSettings = { showSettingsScreen = true }
                 )
 

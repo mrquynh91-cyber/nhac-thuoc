@@ -502,24 +502,13 @@ fun HomeScreen(
                             color = MutedText
                         )
                         Spacer(Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Button(
+                            onClick = onNavigateToScan,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            OutlinedButton(
-                                onClick = onLoadSampleLab,
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-                            ) {
-                                Text("Mẫu xét nghiệm", maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = onLoadSamplePrescription,
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-                            ) {
-                                Text("Mẫu đơn thuốc", maxLines = 1)
-                            }
+                            Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Quét phiếu khám cho ${activeProfile.name}")
                         }
                     }
                 }

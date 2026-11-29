@@ -309,4 +309,90 @@ class PatientProfileAutoMergeTest {
         assertEquals("8.4", created.weightKg)
         assertEquals(created.id, result.records.first().profileId)
     }
+
+    @Test
+    fun momAndDadTabsNeverStealUnrelatedPersonData() {
+        val defaults = FamilyProfile.defaultProfiles()
+        val mom = defaults.first { it.id == FamilyProfile.DEFAULT_MOM_ID }
+        val dad = defaults.first { it.id == FamilyProfile.DEFAULT_DAD_ID }
+
+        // Scanning a 1-year-old baby while on Mẹ tab MUST NOT overwrite Mẹ -> must auto-create baby profile
+        val resBabyOnMom = FamilyProfile.resolveTargetProfileForScan(
+            allProfiles = defaults,
+            currentProfile = mom,
+            existingRecords = emptyList(),
+            info = babySlipInfo
+        )
+        assertTrue(resBabyOnMom.createdNewProfile)
+        assertNotEquals(mom.id, resBabyOnMom.targetProfile.id)
+        assertEquals("Đinh Nhật An", resBabyOnMom.targetProfile.fullName)
+
+        // Scanning a male adult while on Mẹ tab MUST NOT overwrite Mẹ
+        val maleAdultInfo = ExtractedPatientInfo(
+            fullName = "Nguyễn Văn Hùng",
+            dateOfBirth = "10/05/1990",
+            gender = "Nam"
+        )
+        val resMaleOnMom = FamilyProfile.resolveTargetProfileForScan(
+            allProfiles = defaults,
+            currentProfile = mom,
+            existingRecords = emptyList(),
+            info = maleAdultInfo
+        )
+        assertTrue(resMaleOnMom.createdNewProfile)
+        assertNotEquals(mom.id, resMaleOnMom.targetProfile.id)
+
+        // Scanning a female adult while on Bố tab MUST NOT overwrite Bố
+        val femaleAdultInfo = ExtractedPatientInfo(
+            fullName = "Trần Thị Lan",
+            dateOfBirth = "12/03/1988",
+            gender = "Nữ"
+        )
+        val resFemaleOnDad = FamilyProfile.resolveTargetProfileForScan(
+            allProfiles = defaults,
+            currentProfile = dad,
+            existingRecords = emptyList(),
+            info = femaleAdultInfo
+        )
+        assertTrue(resFemaleOnDad.createdNewProfile)
+        assertNotEquals(dad.id, resFemaleOnDad.targetProfile.id)
+    }
+
+    @Test
+    fun syncSingleProfileOnlyUsesOwnRecordsNeverOtherFamilyMembers() {
+        val defaults = FamilyProfile.defaultProfiles()
+        val mom = defaults.first { it.id == FamilyProfile.DEFAULT_MOM_ID }
+        val self = defaults.first { it.id == FamilyProfile.DEFAULT_SELF_ID }
+
+        val selfRecord = MedicalRecord(
+            id = "rec_self",
+            profileId = self.id,
+            documentType = DocumentType.LAB_RESULT,
+            title = "Xét nghiệm gan của Tôi",
+            extractedPatientInfo = ExtractedPatientInfo(
+                fullName = "Đinh Văn Quỳnh",
+                dateOfBirth = "01/01/1991",
+                gender = "Nam",
+                diagnosedConditions = "Viêm gan B"
+            )
+        )
+        val babyRecord = MedicalRecord(
+            id = "rec_baby",
+            profileId = "custom_bong",
+            documentType = DocumentType.PRESCRIPTION,
+            title = "Đơn thuốc bé Bông",
+            extractedPatientInfo = babySlipInfo
+        )
+
+        // Syncing Mẹ when Mẹ has no records of her own MUST return 0 matched records and leave Mẹ untouched
+        val momSync = FamilyProfile.syncSingleProfileFromOwnRecords(
+            targetProfile = mom,
+            allRecords = listOf(selfRecord, babyRecord),
+            overwriteExisting = true
+        )
+        assertEquals(0, momSync.matchedRecordsCount)
+        assertTrue(momSync.updatedFields.isEmpty())
+        assertEquals("", momSync.updatedProfile.fullName)
+        assertEquals("", momSync.updatedProfile.chronicConditions)
+    }
 }

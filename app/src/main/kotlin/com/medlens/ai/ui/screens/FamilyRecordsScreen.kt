@@ -96,7 +96,7 @@ fun FamilyRecordsScreen(
     onSaveBhytImage: (FamilyProfile, Uri) -> Unit,
     onSyncProfilesFromRecords: () -> Unit = {},
     onOpenRecord: (MedicalRecord) -> Unit,
-    onLoadSampleLabWithTrend: () -> Unit,
+    onNavigateToScan: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     var selectedSubTab by remember { mutableIntStateOf(initialSubTab) }
@@ -176,17 +176,18 @@ fun FamilyRecordsScreen(
                 activeProfile = activeProfile,
                 records = records,
                 onOpenRecord = onOpenRecord,
-                onLoadSampleLabWithTrend = onLoadSampleLabWithTrend
+                onNavigateToScan = onNavigateToScan
             )
 
             1 -> TrendChartHub(
                 activeProfile = activeProfile,
                 trends = trends,
-                onLoadSampleLabWithTrend = onLoadSampleLabWithTrend
+                onNavigateToScan = onNavigateToScan
             )
 
             2 -> BasicProfileInfoSubTab(
                 profile = activeProfile,
+                ownRecordsCount = records.size,
                 onSaveProfile = onSaveProfile,
                 onSaveBhytImage = onSaveBhytImage,
                 onSyncProfilesFromRecords = onSyncProfilesFromRecords
@@ -216,7 +217,7 @@ private fun AllRecordsSubTab(
     activeProfile: FamilyProfile,
     records: List<MedicalRecord>,
     onOpenRecord: (MedicalRecord) -> Unit,
-    onLoadSampleLabWithTrend: () -> Unit
+    onNavigateToScan: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -241,13 +242,13 @@ private fun AllRecordsSubTab(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Toàn bộ đơn thuốc, phiếu xét nghiệm và ảnh gốc sẽ được lưu theo dòng thời gian tại đây.",
+                            text = "Dữ liệu khám của từng thành viên được tách riêng hoàn toàn. Hãy quét phiếu khám của riêng ${activeProfile.name} để lưu tại đây.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MutedText
                         )
                         Spacer(Modifier.height(12.dp))
-                        FilledTonalButton(onClick = onLoadSampleLabWithTrend) {
-                            Text("Tạo 2 phiếu xét nghiệm mẫu để xem thử")
+                        FilledTonalButton(onClick = onNavigateToScan) {
+                            Text("Quét phiếu khám cho ${activeProfile.name}")
                         }
                     }
                 }
@@ -264,6 +265,7 @@ private fun AllRecordsSubTab(
 @Composable
 private fun BasicProfileInfoSubTab(
     profile: FamilyProfile,
+    ownRecordsCount: Int = 0,
     onSaveProfile: (FamilyProfile) -> Unit,
     onSaveBhytImage: (FamilyProfile, Uri) -> Unit,
     onSyncProfilesFromRecords: () -> Unit = {}
@@ -364,11 +366,13 @@ private fun BasicProfileInfoSubTab(
                             )
                         }
                     }
-                    OutlinedButton(
-                        onClick = onSyncProfilesFromRecords,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                    ) {
-                        Text("Đồng bộ thông tin từ các phiếu đã quét")
+                    if (ownRecordsCount > 0 || profile.fullName.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = onSyncProfilesFromRecords,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("Đồng bộ từ phiếu khám của ${profile.name}")
+                        }
                     }
                 }
             }

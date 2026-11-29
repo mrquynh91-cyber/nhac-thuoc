@@ -122,7 +122,7 @@ private enum class IndicatorQuickFilter(val labelVi: String) {
 fun TrendChartHub(
     activeProfile: FamilyProfile,
     trends: List<IndicatorTrendSeries>,
-    onLoadSampleLabWithTrend: () -> Unit
+    onNavigateToScan: () -> Unit
 ) {
     if (trends.isEmpty()) {
         LazyColumn(
@@ -153,13 +153,13 @@ fun TrendChartHub(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Khi quét phiếu xét nghiệm, app sẽ tự gom nhóm chỉ số (Gan, Mỡ máu, Đông máu, Huyết học...) và vẽ biểu đồ chi tiết.",
+                            text = "Biểu đồ chỉ tổng hợp từ các phiếu xét nghiệm của riêng ${activeProfile.name}. Khi quét phiếu xét nghiệm, app sẽ tự gom nhóm chỉ số (Gan, Mỡ máu, Đông máu, Huyết học...) và vẽ biểu đồ chi tiết.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MutedText
                         )
                         Spacer(Modifier.height(12.dp))
-                        Button(onClick = onLoadSampleLabWithTrend) {
-                            Text("Tạo dữ liệu mẫu 2 đợt khám")
+                        Button(onClick = onNavigateToScan) {
+                            Text("Quét phiếu xét nghiệm cho ${activeProfile.name}")
                         }
                     }
                 }
@@ -208,8 +208,8 @@ fun TrendChartHub(
 
     val activeSeries = remember(trends, filteredTrends, selectedIndicatorName) {
         filteredTrends.firstOrNull { it.indicatorName == selectedIndicatorName }
-            ?: trends.firstOrNull { it.indicatorName == selectedIndicatorName }
             ?: filteredTrends.firstOrNull()
+            ?: trends.firstOrNull { it.indicatorName == selectedIndicatorName }
             ?: trends.first()
     }
 
@@ -275,10 +275,17 @@ fun TrendChartHub(
                                 accentColor = AlertRed,
                                 accentBg = AlertRedBg,
                                 onClick = {
-                                    quickFilter = if (quickFilter == IndicatorQuickFilter.ABNORMAL) {
+                                    val nextFilter = if (quickFilter == IndicatorQuickFilter.ABNORMAL) {
                                         IndicatorQuickFilter.ALL
                                     } else {
                                         IndicatorQuickFilter.ABNORMAL
+                                    }
+                                    quickFilter = nextFilter
+                                    if (nextFilter == IndicatorQuickFilter.ABNORMAL &&
+                                        selectedCategory != null &&
+                                        trends.none { it.category == selectedCategory && it.isAbnormal }
+                                    ) {
+                                        selectedCategory = null
                                     }
                                 }
                             )
@@ -292,10 +299,17 @@ fun TrendChartHub(
                                 accentColor = InfoBlue,
                                 accentBg = InfoBlueBg,
                                 onClick = {
-                                    quickFilter = if (quickFilter == IndicatorQuickFilter.MULTI_VISIT) {
+                                    val nextFilter = if (quickFilter == IndicatorQuickFilter.MULTI_VISIT) {
                                         IndicatorQuickFilter.ALL
                                     } else {
                                         IndicatorQuickFilter.MULTI_VISIT
+                                    }
+                                    quickFilter = nextFilter
+                                    if (nextFilter == IndicatorQuickFilter.MULTI_VISIT &&
+                                        selectedCategory != null &&
+                                        trends.none { it.category == selectedCategory && it.hasTrend }
+                                    ) {
+                                        selectedCategory = null
                                     }
                                 }
                             )
@@ -309,10 +323,17 @@ fun TrendChartHub(
                                 accentColor = NormalGreen,
                                 accentBg = NormalGreenBg,
                                 onClick = {
-                                    quickFilter = if (quickFilter == IndicatorQuickFilter.NORMAL) {
+                                    val nextFilter = if (quickFilter == IndicatorQuickFilter.NORMAL) {
                                         IndicatorQuickFilter.ALL
                                     } else {
                                         IndicatorQuickFilter.NORMAL
+                                    }
+                                    quickFilter = nextFilter
+                                    if (nextFilter == IndicatorQuickFilter.NORMAL &&
+                                        selectedCategory != null &&
+                                        trends.none { it.category == selectedCategory && !it.isAbnormal }
+                                    ) {
+                                        selectedCategory = null
                                     }
                                 }
                             )
@@ -457,7 +478,28 @@ fun TrendChartHub(
                             FilterChip(
                                 selected = selectedCategory == cat,
                                 onClick = {
-                                    selectedCategory = if (selectedCategory == cat) null else cat
+                                    val nextCat = if (selectedCategory == cat) null else cat
+                                    selectedCategory = nextCat
+                                    if (nextCat != null) {
+                                        collapsedCategories = collapsedCategories - nextCat
+                                        val matchingInCat = trends.filter { series ->
+                                            series.category == nextCat && when (quickFilter) {
+                                                IndicatorQuickFilter.ALL -> true
+                                                IndicatorQuickFilter.ABNORMAL -> series.isAbnormal
+                                                IndicatorQuickFilter.MULTI_VISIT -> series.hasTrend
+                                                IndicatorQuickFilter.NORMAL -> !series.isAbnormal
+                                            }
+                                        }
+                                        val effectiveFirst = if (matchingInCat.isNotEmpty()) {
+                                            matchingInCat.first()
+                                        } else {
+                                            quickFilter = IndicatorQuickFilter.ALL
+                                            trends.firstOrNull { it.category == nextCat }
+                                        }
+                                        if (effectiveFirst != null) {
+                                            selectedIndicatorName = effectiveFirst.indicatorName
+                                        }
+                                    }
                                 },
                                 label = {
                                     Text(
@@ -546,7 +588,9 @@ fun TrendChartHub(
             } else {
                 // 7. Compact Grouped Category Cards (1 compact row per indicator)
                 items(groupedFiltered, key = { it.key.name }) { (category, groupItems) ->
-                    val isCollapsed = category in collapsedCategories && searchQuery.isBlank()
+                    val isCollapsed = category in collapsedCategories &&
+                        searchQuery.isBlank() &&
+                        selectedCategory == null
                     val groupAbnormal = groupItems.count { it.isAbnormal }
 
                     Card(
@@ -651,6 +695,47 @@ fun TrendChartHub(
             val navList = filteredTrends.ifEmpty { trends }
             val currentIdx = navList.indexOfFirst { it.indicatorName == activeSeries.indicatorName }
                 .coerceAtLeast(0)
+
+            // 0. Quick Category Group Switcher in Detailed Mode too
+            if (availableCategories.size >= 2) {
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = selectedCategory == null,
+                                onClick = { selectedCategory = null },
+                                label = {
+                                    Text(
+                                        "Tất cả (${trends.size})",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            )
+                        }
+                        items(availableCategories, key = { "detail_${it.first.name}" }) { (cat, count) ->
+                            FilterChip(
+                                selected = selectedCategory == cat,
+                                onClick = {
+                                    val nextCat = if (selectedCategory == cat) null else cat
+                                    selectedCategory = nextCat
+                                    if (nextCat != null) {
+                                        quickFilter = IndicatorQuickFilter.ALL
+                                        trends.firstOrNull { it.category == nextCat }?.let { firstInCat ->
+                                            selectedIndicatorName = firstInCat.indicatorName
+                                        }
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        "${cat.labelVi} ($count)",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
 
             // 1. Compact Indicator Switcher (< | Dropdown | >)
             item {

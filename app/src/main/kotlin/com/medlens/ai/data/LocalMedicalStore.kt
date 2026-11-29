@@ -261,6 +261,31 @@ class LocalMedicalStore(private val context: Context) {
         }
     }
 
+    fun syncSingleProfileFromOwnRecords(
+        profileId: String,
+        overwriteExisting: Boolean = true
+    ): FamilyProfile.Companion.SingleProfileSyncResult? {
+        synchronized(lock) {
+            val idx = _profiles.value.indexOfFirst { it.id == profileId }
+            if (idx < 0) return null
+            val target = _profiles.value[idx]
+            val result = FamilyProfile.syncSingleProfileFromOwnRecords(
+                targetProfile = target,
+                allRecords = _records.value,
+                overwriteExisting = overwriteExisting
+            )
+            if (result.updatedFields.isNotEmpty()) {
+                val updated = _profiles.value.toMutableList()
+                updated[idx] = result.updatedProfile.copy(
+                    updatedAt = maxOf(target.updatedAt + 1L, System.currentTimeMillis())
+                )
+                _profiles.value = updated
+                persistToDisk()
+            }
+            return result
+        }
+    }
+
     fun syncProfilesFromScannedRecords(overwriteExisting: Boolean = true): FamilyProfile.Companion.BackfillProfilesResult {
         synchronized(lock) {
             val result = FamilyProfile.backfillProfilesFromRecords(

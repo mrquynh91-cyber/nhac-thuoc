@@ -332,19 +332,23 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun syncAllProfilesFromScannedRecords() {
-        val result = localStore.syncProfilesFromScannedRecords(overwriteExisting = true)
+    fun syncActiveProfileFromOwnRecords() {
+        val current = localStore.profiles.value.firstOrNull {
+            it.id == localStore.settings.value.activeProfileId
+        } ?: activeProfile.value
+        val result = localStore.syncSingleProfileFromOwnRecords(
+            profileId = current.id,
+            overwriteExisting = true
+        ) ?: return
         _snackbarMessage.value = when {
-            result.createdProfilesCount > 0 && result.updatedProfilesCount > 0 ->
-                "✅ Đã cập nhật ${result.updatedProfilesCount} hồ sơ và thêm mới ${result.createdProfilesCount} người từ phiếu đã quét!"
-            result.createdProfilesCount > 0 ->
-                "✅ Đã tự động thêm mới ${result.createdProfilesCount} người từ các phiếu đã quét!"
-            result.updatedProfilesCount > 0 ->
-                "✅ Đã đồng bộ thông tin từ các phiếu đã quét vào ${result.updatedProfilesCount} hồ sơ!"
+            result.matchedRecordsCount == 0 ->
+                "Hồ sơ \"${current.name}\" chưa có phiếu khám của chính mình để đồng bộ."
+            result.updatedFields.isNotEmpty() ->
+                "✅ Đã cập nhật hồ sơ \"${current.name}\" (${result.updatedFields.joinToString(", ")}) từ ${result.matchedRecordsCount} phiếu khám của chính mình!"
             else ->
-                "Tất cả hồ sơ đã khớp đầy đủ thông tin từ các phiếu đã quét."
+                "Hồ sơ \"${current.name}\" đã khớp đầy đủ thông tin từ các phiếu khám của mình."
         }
-        if (result.hasChanges) {
+        if (result.updatedFields.isNotEmpty()) {
             triggerAutoSyncIfReady()
         }
     }
@@ -359,10 +363,11 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
             _snackbarMessage.value = "Phiếu này chưa có thông tin bệnh nhân để cập nhật."
             return
         }
-        val currentProfile = activeProfile.value
+        val allProfiles = localStore.profiles.value
+        val recordOwner = allProfiles.firstOrNull { it.id == record.profileId } ?: activeProfile.value
         val resolution = FamilyProfile.resolveTargetProfileForScan(
-            allProfiles = localStore.profiles.value,
-            currentProfile = currentProfile,
+            allProfiles = allProfiles,
+            currentProfile = recordOwner,
             existingRecords = localStore.records.value.filterNot { it.id == record.id },
             info = info
         )
@@ -373,7 +378,7 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
         if (targetProfile.id != record.profileId) {
             localStore.upsertRecord(record.copy(profileId = targetProfile.id))
         }
-        if (targetProfile.id != currentProfile.id) {
+        if (targetProfile.id != localStore.settings.value.activeProfileId) {
             localStore.updateSettings { it.copy(activeProfileId = targetProfile.id) }
         }
         _snackbarMessage.value = when {

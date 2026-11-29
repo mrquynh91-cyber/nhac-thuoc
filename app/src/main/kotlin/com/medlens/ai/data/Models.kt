@@ -348,25 +348,47 @@ data class FamilyProfile(
     }
 
     /**
-     * Returns true when this profile has not been assigned a [fullName] yet and either:
-     * - is completely blank with no existing records, OR
-     * - shares the exact same birth year as [info] with no conflicting gender (e.g. manually
-     *   created "con Bông" with birthYear = "2025" receiving a scan for "Đinh Nhật An" born 09/08/2025).
+     * Returns true when this profile has not been assigned a [fullName] yet AND the scanned
+     * patient's gender/age does not contradict this profile's role (e.g., "Mẹ" will NEVER adopt a
+     * male or child patient, "Bố" will NEVER adopt a female or child patient, "Con" will NEVER adopt
+     * an adult), AND either:
+     * - this profile is completely blank with no existing records, OR
+     * - this profile shares the exact same birth year as [info].
      */
     fun canAdoptUnnamedPatient(info: ExtractedPatientInfo, hasExistingRecords: Boolean): Boolean {
         if (fullName.isNotBlank()) return false
+
+        val incomingGender = normalizeGenderValue(info.gender)
+        val incomingYear = Regex("\\b(19\\d{2}|20\\d{2})\\b")
+            .find(info.dateOfBirth)?.groupValues?.get(1)?.toIntOrNull()
+        val incomingAge = incomingYear?.let { (LocalDate.now().year - it).coerceIn(0, 120) }
+
+        val genderConflicts = gender.isNotBlank() &&
+            incomingGender.isNotBlank() &&
+            !gender.equals(incomingGender, ignoreCase = true)
+        if (genderConflicts) return false
+
+        // Enforce strict role/gender/age compatibility so Mẹ / Bố / Con never steal unrelated scans
+        val relNorm = stripVietnameseAccents(relationship)
+        val isFemaleAdultSlot = id == DEFAULT_MOM_ID || relNorm == "me" || relNorm == "ba" || relNorm == "vo"
+        val isMaleAdultSlot = id == DEFAULT_DAD_ID || relNorm == "bo" || relNorm == "ong" || relNorm == "chong"
+        val isChildSlot = id == DEFAULT_CHILD_ID || relNorm == "con" || relNorm == "be"
+
+        if (isFemaleAdultSlot && (incomingGender == "Nam" || (incomingAge != null && incomingAge < 18))) {
+            return false
+        }
+        if (isMaleAdultSlot && (incomingGender == "Nữ" || (incomingAge != null && incomingAge < 18))) {
+            return false
+        }
+        if (isChildSlot && (incomingAge != null && incomingAge >= 25)) {
+            return false
+        }
+
         if (isEmptyDefaultProfile() && !hasExistingRecords) return true
 
         val ownYear = Regex("\\b(19\\d{2}|20\\d{2})\\b")
             .find(resolvedBirthDate())?.groupValues?.get(1).orEmpty()
-        val incomingYear = Regex("\\b(19\\d{2}|20\\d{2})\\b")
-            .find(info.dateOfBirth)?.groupValues?.get(1).orEmpty()
-        val incomingGender = normalizeGenderValue(info.gender)
-        val genderConflicts = gender.isNotBlank() &&
-            incomingGender.isNotBlank() &&
-            !gender.equals(incomingGender, ignoreCase = true)
-
-        return ownYear.isNotBlank() && incomingYear.isNotBlank() && ownYear == incomingYear && !genderConflicts
+        return ownYear.isNotBlank() && incomingYear != null && ownYear == incomingYear.toString()
     }
 
     companion object {
@@ -553,23 +575,33 @@ data class FamilyProfile(
                     }
                     if (matched != null) {
                         targetIndex = mutableProfiles.indexOfFirst { it.id == matched.id }
-                    } else if (recordOwner.canAdoptUnnamedPatient(info, hasExistingRecords = false)) {
-                        targetIndex = mutableProfiles.indexOfFirst { it.id == recordOwner.id }
                     } else {
-                        val temp = FamilyProfile(
-                            name = extractedName,
-                            fullName = extractedName,
-                            relationship = "Người thân"
-                        )
-                        val (mergedNew, _) = temp.mergeExtractedPatientInfo(info, overwriteExisting = true)
-                        val inferredRel = if ((mergedNew.calculatedAge() ?: 99) < 15) "Con" else "Người thân"
-                        val created = mergedNew.copy(
-                            relationship = inferredRel,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                        mutableProfiles.add(created)
-                        createdProfileIds.add(created.id)
-                        targetIndex = mutableProfiles.lastIndex
+                        val otherNamedRecordsOnOwner = records.any { other ->
+                            other.id != rec.id &&
+                                other.profileId == recordOwner.id &&
+                                !other.extractedPatientInfo?.fullName.isNullOrBlank() &&
+                                stripVietnameseAccents(other.extractedPatientInfo?.fullName.orEmpty()) != targetKey
+                        }
+                        if (!otherNamedRecordsOnOwner &&
+                            recordOwner.canAdoptUnnamedPatient(info, hasExistingRecords = false)
+                        ) {
+                            targetIndex = mutableProfiles.indexOfFirst { it.id == recordOwner.id }
+                        } else {
+                            val temp = FamilyProfile(
+                                name = extractedName,
+                                fullName = extractedName,
+                                relationship = "Người thân"
+                            )
+                            val (mergedNew, _) = temp.mergeExtractedPatientInfo(info, overwriteExisting = true)
+                            val inferredRel = if ((mergedNew.calculatedAge() ?: 99) < 15) "Con" else "Người thân"
+                            val created = mergedNew.copy(
+                                relationship = inferredRel,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                            mutableProfiles.add(created)
+                            createdProfileIds.add(created.id)
+                            targetIndex = mutableProfiles.lastIndex
+                        }
                     }
                 } else {
                     targetIndex = mutableProfiles.indexOfFirst { it.id == recordOwner.id }
@@ -609,6 +641,58 @@ data class FamilyProfile(
             )
         }
 
+        data class SingleProfileSyncResult(
+            val updatedProfile: FamilyProfile,
+            val updatedFields: List<String>,
+            val matchedRecordsCount: Int
+        )
+
+        /**
+         * Strictly syncs ONE specific profile ONLY from medical records that belong to this exact person:
+         * - Records whose [MedicalRecord.extractedPatientInfo.fullName] matches [targetProfile], OR
+         * - Records owned by [targetProfile.id] that have no conflicting person name.
+         * Never pulls data from another family member's records or creates unrelated profiles.
+         */
+        fun syncSingleProfileFromOwnRecords(
+            targetProfile: FamilyProfile,
+            allRecords: List<MedicalRecord>,
+            overwriteExisting: Boolean = true
+        ): SingleProfileSyncResult {
+            val ownRecords = allRecords
+                .filter { rec ->
+                    val info = rec.extractedPatientInfo ?: return@filter false
+                    if (!info.hasAnyInfo) return@filter false
+                    val extractedName = info.fullName.trim().replace(Regex("\\s+"), " ")
+                    when {
+                        extractedName.isNotBlank() && targetProfile.matchesPersonName(extractedName) -> true
+                        extractedName.isBlank() && rec.profileId == targetProfile.id -> true
+                        extractedName.isNotBlank() &&
+                            rec.profileId == targetProfile.id &&
+                            targetProfile.canAdoptUnnamedPatient(info, hasExistingRecords = false) -> true
+                        else -> false
+                    }
+                }
+                .sortedBy { it.createdAt }
+
+            var current = targetProfile
+            val changedLabels = linkedSetOf<String>()
+            ownRecords.forEach { rec ->
+                val (merged, fields) = current.mergeExtractedPatientInfo(
+                    info = rec.extractedPatientInfo,
+                    overwriteExisting = overwriteExisting
+                )
+                if (fields.isNotEmpty()) {
+                    current = merged
+                    changedLabels.addAll(fields)
+                }
+            }
+            return SingleProfileSyncResult(
+                updatedProfile = current,
+                updatedFields = changedLabels.toList(),
+                matchedRecordsCount = ownRecords.size
+            )
+        }
+
         const val DEFAULT_SELF_ID = "profile_self"
         const val DEFAULT_MOM_ID = "profile_mom"
         const val DEFAULT_DAD_ID = "profile_dad"
@@ -625,8 +709,7 @@ data class FamilyProfile(
                 id = DEFAULT_MOM_ID,
                 name = "Mẹ",
                 relationship = "Mẹ",
-                bloodType = "Chưa cập nhật",
-                chronicConditions = "Theo dõi mỡ máu & dạ dày"
+                bloodType = "Chưa cập nhật"
             ),
             FamilyProfile(
                 id = DEFAULT_DAD_ID,
