@@ -888,6 +888,31 @@ data class BackupBundle(
     val assistantChats: Map<String, List<RecordChatMessage>> = emptyMap()
 )
 
+enum class IndicatorCategory(val labelVi: String, val sortOrder: Int) {
+    LIVER("Gan", 0),
+    LIPIDS("Mỡ máu", 1),
+    GLUCOSE("Đường huyết", 2),
+    KIDNEY("Thận & Gout", 3),
+    COAGULATION("Đông máu", 4),
+    BLOOD("Huyết học", 5),
+    THYROID("Tuyến giáp", 6),
+    ELECTROLYTE("Điện giải", 7),
+    OTHER("Khác", 8)
+}
+
+data class ParsedReferenceRange(
+    val min: Double? = null,
+    val max: Double? = null
+) {
+    val hasBounds: Boolean get() = min != null || max != null
+
+    fun isInRange(value: Double): Boolean {
+        val aboveMin = min == null || value >= min - 1e-6
+        val belowMax = max == null || value <= max + 1e-6
+        return aboveMin && belowMax
+    }
+}
+
 data class IndicatorTrendPoint(
     val recordId: String,
     val dateLabel: String,
@@ -895,16 +920,74 @@ data class IndicatorTrendPoint(
     val value: Double,
     val rawValue: String,
     val unit: String,
-    val status: IndicatorStatus
+    val status: IndicatorStatus,
+    val referenceRange: String = "",
+    val facilityName: String = "",
+    val plainExplanation: String = "",
+    val dietAndLifestyleAdvice: String = ""
 )
 
 data class IndicatorTrendSeries(
     val indicatorName: String,
     val unit: String,
-    val points: List<IndicatorTrendPoint>
+    val points: List<IndicatorTrendPoint>,
+    val category: IndicatorCategory = IndicatorCategory.OTHER,
+    val referenceRange: String = "",
+    val latestExplanation: String = "",
+    val latestAdvice: String = ""
 ) {
     val latestPoint: IndicatorTrendPoint get() = points.last()
     val previousPoint: IndicatorTrendPoint? get() = if (points.size >= 2) points[points.size - 2] else null
+    val isAbnormal: Boolean get() = latestPoint.status != IndicatorStatus.NORMAL
+    val hasTrend: Boolean get() = points.size >= 2
+    val minPoint: IndicatorTrendPoint get() = points.minBy { it.value }
+    val maxPoint: IndicatorTrendPoint get() = points.maxBy { it.value }
+    val averageValue: Double get() = points.map { it.value }.average()
+
+    fun parsedRefRange(): ParsedReferenceRange? {
+        val raw = referenceRange.ifBlank { latestPoint.referenceRange }
+        return TrendAnalyzer.parseReferenceRange(raw)
+    }
+
+    fun deltaPercent(): Double? {
+        val prev = previousPoint ?: return null
+        if (kotlin.math.abs(prev.value) < 1e-9) return null
+        return ((latestPoint.value - prev.value) / prev.value) * 100.0
+    }
+
+    fun overallDeltaPercent(): Double? {
+        if (points.size < 2) return null
+        val first = points.first()
+        if (kotlin.math.abs(first.value) < 1e-9) return null
+        return ((latestPoint.value - first.value) / first.value) * 100.0
+    }
+
+    fun compactDeltaBadge(): String? {
+        val prev = previousPoint ?: return null
+        val diff = latestPoint.value - prev.value
+        val pct = deltaPercent()
+        return when {
+            kotlin.math.abs(diff) <= 0.001 -> "= 0%"
+            diff > 0 -> if (pct != null) "↑ +%.1f%%".format(kotlin.math.abs(pct)) else "↑"
+            else -> if (pct != null) "↓ -%.1f%%".format(kotlin.math.abs(pct)) else "↓"
+        }
+    }
+
+    fun referenceComparisonVi(point: IndicatorTrendPoint = latestPoint): String? {
+        val ref = TrendAnalyzer.parseReferenceRange(point.referenceRange.ifBlank { referenceRange }) ?: return null
+        val unitSuffix = point.unit.ifBlank { unit }.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+        return when {
+            ref.max != null && point.value > ref.max + 1e-6 -> {
+                val excess = point.value - ref.max
+                "Cao hơn ngưỡng trên +${formatCompactNumber(excess)}$unitSuffix"
+            }
+            ref.min != null && point.value < ref.min - 1e-6 -> {
+                val deficit = ref.min - point.value
+                "Thấp hơn ngưỡng dưới -${formatCompactNumber(deficit)}$unitSuffix"
+            }
+            else -> "Nằm trong ngưỡng bình thường"
+        }
+    }
 
     fun deltaSummaryVi(): String {
         val prev = previousPoint ?: return "Cần ít nhất 2 lần xét nghiệm để so sánh xu hướng."
@@ -921,6 +1004,14 @@ data class IndicatorTrendSeries(
         } else {
             val formattedPct = "%.1f".format(kotlin.math.abs(pct))
             "Đã $direction từ ${prev.rawValue} → ${curr.rawValue} ${curr.unit} ($formattedPct%) so với ngày ${prev.dateLabel}."
+        }
+    }
+
+    private fun formatCompactNumber(v: Double): String {
+        return if (kotlin.math.abs(v - kotlin.math.round(v)) < 0.01) {
+            kotlin.math.round(v).toLong().toString()
+        } else {
+            "%.2f".format(v).trimEnd('0').trimEnd('.')
         }
     }
 }

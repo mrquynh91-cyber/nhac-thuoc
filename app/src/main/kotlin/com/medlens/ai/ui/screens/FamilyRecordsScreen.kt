@@ -6,7 +6,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -26,7 +25,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CreditCard
@@ -59,21 +57,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.medlens.ai.data.FamilyProfile
-import com.medlens.ai.data.IndicatorStatus
 import com.medlens.ai.data.IndicatorTrendSeries
 import com.medlens.ai.data.MedicalRecord
+import com.medlens.ai.ui.components.TrendChartHub
 import com.medlens.ai.ui.theme.AlertRed
 import com.medlens.ai.ui.theme.AlertRedBg
 import com.medlens.ai.ui.theme.InfoBlue
@@ -158,14 +153,20 @@ fun FamilyRecordsScreen(
             }
         }
 
-        // 3 Sub-tabs: Tất cả phiếu | Biểu đồ chỉ số | Thông tin cơ bản
-        val subTabs = listOf("Tất cả phiếu", "Biểu đồ chỉ số", "Thông tin cơ bản")
+        // 3 Sub-tabs: Phiếu khám | Biểu đồ | Thông tin
+        val subTabs = listOf("Phiếu khám", "Biểu đồ", "Thông tin")
         TabRow(selectedTabIndex = selectedSubTab) {
             subTabs.forEachIndexed { idx, title ->
                 Tab(
                     selected = selectedSubTab == idx,
                     onClick = { selectedSubTab = idx },
-                    text = { Text(title, maxLines = 1) }
+                    text = {
+                        Text(
+                            text = title,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 )
             }
         }
@@ -178,7 +179,7 @@ fun FamilyRecordsScreen(
                 onLoadSampleLabWithTrend = onLoadSampleLabWithTrend
             )
 
-            1 -> TrendChartSubTab(
+            1 -> TrendChartHub(
                 activeProfile = activeProfile,
                 trends = trends,
                 onLoadSampleLabWithTrend = onLoadSampleLabWithTrend
@@ -254,248 +255,6 @@ private fun AllRecordsSubTab(
         } else {
             items(records, key = { it.id }) { record ->
                 MedicalRecordSummaryRow(record = record, onClick = { onOpenRecord(record) })
-            }
-        }
-    }
-}
-
-@Composable
-private fun TrendChartSubTab(
-    activeProfile: FamilyProfile,
-    trends: List<IndicatorTrendSeries>,
-    onLoadSampleLabWithTrend: () -> Unit
-) {
-    var selectedSeriesIndex by remember(trends) { mutableIntStateOf(0) }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        if (trends.isEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ShowChart,
-                            contentDescription = null,
-                            tint = TealPrimary,
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "Chưa có dữ liệu biểu đồ cho ${activeProfile.name}",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Khi quét phiếu xét nghiệm từ lần 2 trở đi, app sẽ tự so sánh xu hướng tăng/giảm các chỉ số như ALT, AST, Triglyceride, Glucose...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MutedText
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Button(onClick = onLoadSampleLabWithTrend) {
-                            Text("Tạo dữ liệu mẫu 2 đợt khám")
-                        }
-                    }
-                }
-            }
-        } else {
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(trends.indices.toList()) { idx ->
-                        val s = trends[idx]
-                        FilterChip(
-                            selected = selectedSeriesIndex == idx,
-                            onClick = { selectedSeriesIndex = idx },
-                            label = { Text("${s.indicatorName} (${s.points.size})") }
-                        )
-                    }
-                }
-            }
-
-            val activeSeries = trends.getOrElse(selectedSeriesIndex) { trends.first() }
-            item {
-                IndicatorTrendCard(series = activeSeries)
-            }
-
-            item {
-                Text(
-                    text = "Tất cả chỉ số đang theo dõi",
-                    style = MaterialTheme.typography.titleMedium
-                )
-            }
-
-            items(trends) { series ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = series.indicatorName,
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = "${series.latestPoint.rawValue} ${series.unit}".trim(),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TealPrimary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = series.deltaSummaryVi(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MutedText
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun IndicatorTrendCard(series: IndicatorTrendSeries) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, TealPrimary.copy(alpha = 0.35f))
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = series.indicatorName,
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    Text(
-                        text = "${series.points.size} lần đo • Đơn vị: ${series.unit.ifBlank { "—" }}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MutedText
-                    )
-                }
-                Surface(color = InfoBlueBg, shape = RoundedCornerShape(10.dp)) {
-                    Text(
-                        text = "${series.latestPoint.rawValue} ${series.unit}".trim(),
-                        color = InfoBlue,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                color = NormalGreenBg.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = series.deltaSummaryVi(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = NormalGreen,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(10.dp)
-                )
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            val points = series.points
-            val minVal = points.minOf { it.value }
-            val maxVal = points.maxOf { it.value }
-            val span = (maxVal - minVal).takeIf { it > 0.0001 } ?: maxOf(maxVal * 0.2, 1.0)
-
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(150.dp)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                val w = size.width
-                val h = size.height
-
-                listOf(0f, 0.5f, 1f).forEach { frac ->
-                    val y = h * frac
-                    drawLine(
-                        color = Color(0xFFDDE8E8),
-                        start = Offset(0f, y),
-                        end = Offset(w, y),
-                        strokeWidth = 2f
-                    )
-                }
-
-                val coords = points.mapIndexed { idx, p ->
-                    val x = if (points.size == 1) w / 2f else (idx.toFloat() / (points.size - 1)) * w
-                    val normalized = ((p.value - minVal) / span).toFloat().coerceIn(0f, 1f)
-                    val y = h - (normalized * (h * 0.8f) + h * 0.1f)
-                    Offset(x, y)
-                }
-
-                if (coords.size >= 2) {
-                    val path = Path().apply {
-                        moveTo(coords.first().x, coords.first().y)
-                        coords.drop(1).forEach { pt -> lineTo(pt.x, pt.y) }
-                    }
-                    drawPath(
-                        path = path,
-                        color = TealPrimary,
-                        style = Stroke(width = 7f, cap = StrokeCap.Round)
-                    )
-                }
-
-                coords.forEachIndexed { idx, pt ->
-                    val dotColor = when (points[idx].status) {
-                        IndicatorStatus.NORMAL -> NormalGreen
-                        IndicatorStatus.BORDERLINE -> WarningAmber
-                        else -> AlertRed
-                    }
-                    drawCircle(color = Color.White, radius = 14f, center = pt)
-                    drawCircle(color = dotColor, radius = 10f, center = pt)
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                points.forEach { p ->
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = p.rawValue,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = p.dateLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MutedText
-                        )
-                    }
-                }
             }
         }
     }

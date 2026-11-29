@@ -119,4 +119,76 @@ class MedLensCoreLogicTest {
         assertEquals(1, decoded.reminders.size)
         assertEquals("Esomeprazole 40mg", decoded.reminders.first().medicationName)
     }
+
+    @Test
+    fun trendAnalyzer_classifiesCategoriesAndParsesReferenceRanges() {
+        assertEquals(IndicatorCategory.LIVER, TrendAnalyzer.classifyCategory("ALT (GPT)"))
+        assertEquals(IndicatorCategory.COAGULATION, TrendAnalyzer.classifyCategory("APTT"))
+        assertEquals(IndicatorCategory.COAGULATION, TrendAnalyzer.classifyCategory("INR"))
+        assertEquals(IndicatorCategory.COAGULATION, TrendAnalyzer.classifyCategory("Tỷ lệ Prothrombin PT"))
+        assertEquals(IndicatorCategory.LIPIDS, TrendAnalyzer.classifyCategory("Triglyceride"))
+        assertEquals(IndicatorCategory.BLOOD, TrendAnalyzer.classifyCategory("Tiểu cầu (PLT)"))
+        assertEquals(IndicatorCategory.KIDNEY, TrendAnalyzer.classifyCategory("Creatinine"))
+
+        val range1 = TrendAnalyzer.parseReferenceRange("3.9 - 5.6 mmol/L")
+        assertNotNull(range1)
+        assertEquals(3.9, range1!!.min!!, 0.001)
+        assertEquals(5.6, range1.max!!, 0.001)
+        assertTrue(range1.isInRange(5.0))
+
+        val range2 = TrendAnalyzer.parseReferenceRange("< 40 U/L")
+        assertNotNull(range2)
+        assertEquals(0.0, range2!!.min!!, 0.001)
+        assertEquals(40.0, range2.max!!, 0.001)
+
+        val range3 = TrendAnalyzer.parseReferenceRange(">= 60 mL/phút")
+        assertNotNull(range3)
+        assertEquals(60.0, range3!!.min!!, 0.001)
+        assertNull(range3.max)
+    }
+
+    @Test
+    fun trendAnalyzer_sortsPointsChronologicallyByRecordDateAndCarriesReferenceRange() {
+        val olderDateScannedLater = MedicalRecord(
+            profileId = FamilyProfile.DEFAULT_SELF_ID,
+            title = "Phiếu cũ",
+            recordDate = "10/01/2025",
+            facilityName = "BV Bạch Mai",
+            createdAt = 2_000_000L,
+            labIndicators = listOf(
+                LabIndicator(
+                    name = "APTT",
+                    value = "34.9",
+                    unit = "giây (s)",
+                    referenceRange = "25 - 38 giây",
+                    status = IndicatorStatus.NORMAL
+                )
+            )
+        )
+        val newerDateScannedEarlier = MedicalRecord(
+            profileId = FamilyProfile.DEFAULT_SELF_ID,
+            title = "Phiếu mới",
+            recordDate = "20/03/2025",
+            facilityName = "BV Đại học Y",
+            createdAt = 1_000_000L,
+            labIndicators = listOf(
+                LabIndicator(
+                    name = "APTT",
+                    value = "41.5",
+                    unit = "giây (s)",
+                    referenceRange = "25 - 38 giây",
+                    status = IndicatorStatus.HIGH
+                )
+            )
+        )
+
+        val seriesList = TrendAnalyzer.buildTrendSeries(listOf(olderDateScannedLater, newerDateScannedEarlier))
+        val aptt = seriesList.first { it.indicatorName == "APTT" }
+        assertEquals(IndicatorCategory.COAGULATION, aptt.category)
+        assertEquals(2, aptt.points.size)
+        assertEquals("10/01/2025", aptt.points[0].dateLabel)
+        assertEquals("20/03/2025", aptt.points[1].dateLabel)
+        assertEquals("25 - 38 giây", aptt.referenceRange)
+        assertTrue(aptt.referenceComparisonVi().orEmpty().contains("Cao hơn ngưỡng trên"))
+    }
 }
