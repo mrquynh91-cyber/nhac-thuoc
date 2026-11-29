@@ -265,8 +265,16 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
             _isAnalyzing.value = false
             result.onSuccess { record ->
                 localStore.upsertRecord(record)
+                val (mergedProfile, updatedFields) = currentProfile.mergeExtractedPatientInfo(record.extractedPatientInfo)
+                if (updatedFields.isNotEmpty()) {
+                    localStore.upsertProfile(mergedProfile)
+                }
                 _activeRecordDetailId.value = record.id
-                _snackbarMessage.value = "Đã giải mã xong: ${record.title}"
+                _snackbarMessage.value = if (updatedFields.isNotEmpty()) {
+                    "Đã giải mã xong: ${record.title} • Tự động cập nhật sổ khám (${updatedFields.joinToString(", ")})!"
+                } else {
+                    "Đã giải mã xong: ${record.title}"
+                }
                 triggerAutoSyncIfReady()
             }.onFailure { err ->
                 _analysisError.value = err.localizedMessage ?: "Không thể phân tích tài liệu."

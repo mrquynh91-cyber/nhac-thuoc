@@ -44,9 +44,30 @@ enum class IntakeStatus(val labelVi: String) {
 }
 
 @Serializable
+data class ExtractedPatientInfo(
+    val fullName: String = "",
+    val dateOfBirth: String = "",
+    val gender: String = "",
+    val heightCm: String = "",
+    val weightKg: String = "",
+    val bloodPressure: String = "",
+    val bloodType: String = "",
+    val diagnosedConditions: String = "",
+    val drugAllergies: String = "",
+    val bhytCardNumber: String = ""
+) {
+    val hasAnyInfo: Boolean
+        get() = listOf(
+            fullName, dateOfBirth, gender, heightCm, weightKg,
+            bloodPressure, bloodType, diagnosedConditions, drugAllergies, bhytCardNumber
+        ).any { it.isNotBlank() }
+}
+
+@Serializable
 data class FamilyProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
+    val fullName: String = "",
     val relationship: String = "Bản thân",
     val birthYear: String = "",
     val dateOfBirth: String = "", // dd/MM/yyyy
@@ -123,6 +144,115 @@ data class FamilyProfile(
         parts.add("Dị ứng thuốc/thực phẩm: ${drugAllergies.ifBlank { "chưa ghi nhận" }}")
         parts.add("Bệnh nền: ${chronicConditions.ifBlank { "chưa ghi nhận" }}")
         return parts.joinToString("; ")
+    }
+
+    /**
+     * Safely merges patient info extracted from a scanned medical record into this profile.
+     * Returns the updated profile and the Vietnamese names of fields that were updated.
+     */
+    fun mergeExtractedPatientInfo(info: ExtractedPatientInfo?): Pair<FamilyProfile, List<String>> {
+        if (info == null || !info.hasAnyInfo) return this to emptyList()
+        val updatedLabels = mutableListOf<String>()
+        var next = this
+
+        fun appendUniqueCommaItems(existing: String, incoming: String): String? {
+            val cleanIncoming = incoming.trim()
+            if (cleanIncoming.isBlank()) return null
+            val existingItems = existing.split(",", ";", "\n")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+            val existingLower = existingItems.map { it.lowercase() }
+            val newItems = cleanIncoming.split(",", ";", "\n")
+                .map { it.trim() }
+                .filter { item ->
+                    item.isNotBlank() && existingLower.none { it.contains(item.lowercase()) || item.lowercase().contains(it) }
+                }
+            if (newItems.isEmpty()) return null
+            return (existingItems + newItems).joinToString(", ")
+        }
+
+        val cleanFullName = info.fullName.trim()
+        if (cleanFullName.isNotBlank() && next.fullName.isBlank()) {
+            next = next.copy(fullName = cleanFullName)
+            updatedLabels.add("Họ tên")
+        }
+
+        val cleanDob = info.dateOfBirth.trim()
+        if (cleanDob.isNotBlank()) {
+            val isFullDate = Regex("^\\d{1,2}[/\\-.]\\d{1,2}[/\\-.]\\d{4}$").matches(cleanDob)
+            val yearOnly = Regex("(\\d{4})").find(cleanDob)?.groupValues?.get(1).orEmpty()
+            val shouldUpdateDob = next.dateOfBirth.isBlank() ||
+                (isFullDate && !Regex("^\\d{1,2}[/\\-.]\\d{1,2}[/\\-.]\\d{4}$").matches(next.dateOfBirth))
+            if (shouldUpdateDob) {
+                next = next.copy(
+                    dateOfBirth = cleanDob,
+                    birthYear = yearOnly.ifBlank { next.birthYear }
+                )
+                updatedLabels.add("Ngày sinh")
+            } else if (yearOnly.isNotBlank() && next.birthYear.isBlank()) {
+                next = next.copy(birthYear = yearOnly)
+                updatedLabels.add("Năm sinh")
+            }
+        }
+
+        val rawGender = info.gender.trim().lowercase()
+        val normalizedGender = when {
+            rawGender == "nam" || rawGender == "male" || rawGender == "m" -> "Nam"
+            rawGender == "nữ" || rawGender == "nu" || rawGender == "female" || rawGender == "f" -> "Nữ"
+            else -> ""
+        }
+        if (normalizedGender.isNotBlank() && next.gender.isBlank()) {
+            next = next.copy(gender = normalizedGender)
+            updatedLabels.add("Giới tính")
+        }
+
+        val cleanHeight = Regex("\\d{2,3}(\\.\\d)?").find(info.heightCm.replace(",", "."))?.value.orEmpty()
+        if (cleanHeight.isNotBlank() && cleanHeight != next.heightCm) {
+            val hVal = cleanHeight.toDoubleOrNull()
+            if (hVal != null && hVal in 40.0..240.0) {
+                next = next.copy(heightCm = cleanHeight)
+                updatedLabels.add("Chiều cao")
+            }
+        }
+
+        val cleanWeight = Regex("\\d{1,3}(\\.\\d)?").find(info.weightKg.replace(",", "."))?.value.orEmpty()
+        if (cleanWeight.isNotBlank() && cleanWeight != next.weightKg) {
+            val wVal = cleanWeight.toDoubleOrNull()
+            if (wVal != null && wVal in 2.0..250.0) {
+                next = next.copy(weightKg = cleanWeight)
+                updatedLabels.add("Cân nặng")
+            }
+        }
+
+        val cleanBp = info.bloodPressure.trim()
+        if (cleanBp.isNotBlank() && cleanBp != next.bloodPressure) {
+            next = next.copy(bloodPressure = cleanBp)
+            updatedLabels.add("Huyết áp")
+        }
+
+        val cleanBloodType = info.bloodType.trim()
+        if (cleanBloodType.isNotBlank() && (next.bloodType.isBlank() || next.bloodType == "Chưa cập nhật")) {
+            next = next.copy(bloodType = cleanBloodType)
+            updatedLabels.add("Nhóm máu")
+        }
+
+        val cleanBhyt = info.bhytCardNumber.trim()
+        if (cleanBhyt.isNotBlank() && next.bhytCardNumber.isBlank()) {
+            next = next.copy(bhytCardNumber = cleanBhyt)
+            updatedLabels.add("Số BHYT")
+        }
+
+        appendUniqueCommaItems(next.chronicConditions, info.diagnosedConditions)?.let { merged ->
+            next = next.copy(chronicConditions = merged)
+            updatedLabels.add("Bệnh nền/Chẩn đoán")
+        }
+
+        appendUniqueCommaItems(next.drugAllergies, info.drugAllergies)?.let { merged ->
+            next = next.copy(drugAllergies = merged)
+            updatedLabels.add("Dị ứng")
+        }
+
+        return next to updatedLabels
     }
 
     companion object {
@@ -230,6 +360,7 @@ data class MedicalRecord(
     val suggestedDoctorQuestions: List<String> = emptyList(),
     val redFlags: List<String> = emptyList(),
     val medicalDisclaimer: String = DEFAULT_MEDICAL_DISCLAIMER,
+    val extractedPatientInfo: ExtractedPatientInfo? = null,
     val chatHistory: List<RecordChatMessage> = emptyList(),
     val localImagePath: String? = null,
     val localAttachmentPaths: List<String> = emptyList(),

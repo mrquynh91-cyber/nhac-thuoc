@@ -1071,6 +1071,18 @@ class GeminiRepository(
               "title": "Tiêu đề ngắn gọn dễ hiểu",
               "facilityName": "Tên bệnh viện/phòng khám nếu có hoặc chuỗi rỗng",
               "recordDate": "dd/MM/yyyy nếu có hoặc chuỗi rỗng",
+              "patientInfo": {
+                "fullName": "Họ tên bệnh nhân in/viết trên phiếu nếu có, nếu không để rỗng",
+                "dateOfBirth": "Ngày sinh dd/MM/yyyy hoặc năm sinh yyyy in trên phiếu nếu có, nếu không để rỗng",
+                "gender": "Nam | Nữ | chuỗi rỗng (chỉ điền nếu có ghi trên phiếu)",
+                "heightCm": "Chiều cao dạng số cm (vd: 168) nếu có ghi trên phiếu, nếu không để rỗng",
+                "weightKg": "Cân nặng dạng số kg (vd: 65) nếu có ghi trên phiếu, nếu không để rỗng",
+                "bloodPressure": "Huyết áp (vd: 120/80) nếu có ghi trên phiếu, nếu không để rỗng",
+                "bloodType": "Nhóm máu (vd: O+, A+) nếu có ghi trên phiếu, nếu không để rỗng",
+                "diagnosedConditions": "Chẩn đoán / bệnh lý chính ghi trên phiếu khám hoặc đơn thuốc (vd: Viêm gan B mạn tính, Mỡ máu cao), nếu không thấy rõ để rỗng",
+                "drugAllergies": "Tiền sử dị ứng thuốc/thực phẩm nếu có ghi trên phiếu, nếu không để rỗng",
+                "bhytCardNumber": "Mã số thẻ BHYT nếu có ghi trên phiếu, nếu không để rỗng"
+              },
               "overallSummary": "Tóm tắt ngắn gọn 2 câu tổng quan",
               "summaryBullets": [
                 "Gạch đầu dòng 1 dễ hiểu nhất về tình trạng chung",
@@ -1208,6 +1220,7 @@ internal data class GeminiAnalysisDto(
     val title: String = "Kết quả phân tích y tế",
     val facilityName: String = "",
     val recordDate: String = "",
+    val patientInfo: GeminiPatientInfoDto? = null,
     val overallSummary: String = "",
     val summaryBullets: List<String> = emptyList(),
     val labIndicators: List<GeminiLabIndicatorDto> = emptyList(),
@@ -1247,10 +1260,38 @@ internal data class GeminiAnalysisDto(
             suggestedDoctorQuestions = suggestedDoctorQuestions.filter { it.isNotBlank() },
             redFlags = redFlags.filter { it.isNotBlank() },
             medicalDisclaimer = medicalDisclaimer.ifBlank { MedicalRecord.DEFAULT_MEDICAL_DISCLAIMER },
+            extractedPatientInfo = patientInfo?.toDomain()?.takeIf { it.hasAnyInfo },
             localImagePath = localImagePath,
             localAttachmentPaths = localAttachmentPaths
         )
     }
+}
+
+@Serializable
+internal data class GeminiPatientInfoDto(
+    val fullName: String = "",
+    val dateOfBirth: String = "",
+    val gender: String = "",
+    val heightCm: String = "",
+    val weightKg: String = "",
+    val bloodPressure: String = "",
+    val bloodType: String = "",
+    val diagnosedConditions: String = "",
+    val drugAllergies: String = "",
+    val bhytCardNumber: String = ""
+) {
+    fun toDomain(): ExtractedPatientInfo = ExtractedPatientInfo(
+        fullName = fullName.trim(),
+        dateOfBirth = dateOfBirth.trim(),
+        gender = gender.trim(),
+        heightCm = heightCm.trim(),
+        weightKg = weightKg.trim(),
+        bloodPressure = bloodPressure.trim(),
+        bloodType = bloodType.trim(),
+        diagnosedConditions = diagnosedConditions.trim(),
+        drugAllergies = drugAllergies.trim(),
+        bhytCardNumber = bhytCardNumber.trim()
+    )
 }
 
 @Serializable

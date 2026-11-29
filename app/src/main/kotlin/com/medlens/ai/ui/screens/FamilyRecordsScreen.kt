@@ -507,17 +507,18 @@ private fun BasicProfileInfoSubTab(
     onSaveBhytImage: (FamilyProfile, Uri) -> Unit
 ) {
     val context = LocalContext.current
-    var name by remember(profile.id) { mutableStateOf(profile.name) }
-    var dateOfBirth by remember(profile.id) { mutableStateOf(profile.dateOfBirth.ifBlank { profile.birthYear }) }
-    var gender by remember(profile.id) { mutableStateOf(profile.gender) }
-    var heightCm by remember(profile.id) { mutableStateOf(profile.heightCm) }
-    var weightKg by remember(profile.id) { mutableStateOf(profile.weightKg) }
-    var bloodType by remember(profile.id) { mutableStateOf(profile.bloodType) }
-    var bloodPressure by remember(profile.id) { mutableStateOf(profile.bloodPressure) }
-    var drugAllergies by remember(profile.id) { mutableStateOf(profile.drugAllergies) }
-    var chronicConditions by remember(profile.id) { mutableStateOf(profile.chronicConditions) }
-    var bhytNumber by remember(profile.id) { mutableStateOf(profile.bhytCardNumber) }
-    var emergencyContact by remember(profile.id) { mutableStateOf(profile.emergencyContact) }
+    var name by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.name) }
+    var fullName by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.fullName) }
+    var dateOfBirth by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.dateOfBirth.ifBlank { profile.birthYear }) }
+    var gender by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.gender) }
+    var heightCm by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.heightCm) }
+    var weightKg by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.weightKg) }
+    var bloodType by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.bloodType) }
+    var bloodPressure by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.bloodPressure) }
+    var drugAllergies by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.drugAllergies) }
+    var chronicConditions by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.chronicConditions) }
+    var bhytNumber by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.bhytCardNumber) }
+    var emergencyContact by remember(profile.id, profile.updatedAt) { mutableStateOf(profile.emergencyContact) }
 
     val draftProfile = remember(name, dateOfBirth, gender, heightCm, weightKg) {
         profile.copy(
@@ -624,7 +625,15 @@ private fun BasicProfileInfoSubTab(
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
-                        label = { Text("Tên hiển thị") },
+                        label = { Text("Tên gọi ngắn (hiện trên tab)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = fullName,
+                        onValueChange = { fullName = it },
+                        label = { Text("Họ và tên đầy đủ (tự điền khi quét phiếu)") },
+                        placeholder = { Text("Vd: Nguyễn Văn A") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -759,6 +768,7 @@ private fun BasicProfileInfoSubTab(
                             onSaveProfile(
                                 profile.copy(
                                     name = name.ifBlank { profile.name },
+                                    fullName = fullName.trim(),
                                     dateOfBirth = dateOfBirth.trim(),
                                     birthYear = extractedYear.ifBlank { profile.birthYear },
                                     gender = gender.trim(),

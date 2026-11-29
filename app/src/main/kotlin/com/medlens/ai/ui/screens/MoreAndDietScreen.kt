@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
@@ -33,12 +34,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -92,6 +94,10 @@ fun MoreAndDietScreen(
         DietPlanCatalog.detectSuggestedKey(activeProfile, profileRecords, activeReminders)
     }
     var selectedConditionKey by remember(activeProfile.id, autoKey) { mutableStateOf(autoKey) }
+    var conditionInput by remember(activeProfile.id, autoKey) {
+        mutableStateOf(DietPlanCatalog.presetForKey(autoKey).label)
+    }
+    var conditionMenuExpanded by remember { mutableStateOf(false) }
     var extraPreference by remember(activeProfile.id) { mutableStateOf("") }
 
     val selectedPreset = remember(selectedConditionKey) {
@@ -100,7 +106,9 @@ fun MoreAndDietScreen(
 
     // Show saved AI plan if it matches the selected condition, otherwise show curated offline medical diet immediately
     val displayedPlan = remember(savedAiDietPlan, selectedPreset) {
-        if (savedAiDietPlan != null && savedAiDietPlan.conditionKey == selectedPreset.key) {
+        if (savedAiDietPlan != null &&
+            (savedAiDietPlan.conditionKey == selectedPreset.key || savedAiDietPlan.conditionKey == "custom")
+        ) {
             savedAiDietPlan
         } else {
             selectedPreset.defaultPlan
@@ -259,7 +267,7 @@ fun MoreAndDietScreen(
             }
         }
 
-        // Condition Selector Chips
+        // Compact Single-Input Condition Selector (Type freely OR tap ▾ to pick preset)
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -267,48 +275,80 @@ fun MoreAndDietScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
-                        text = "Chọn nhóm bệnh lý / mục tiêu ăn kiêng",
+                        text = "Bệnh lý / mục tiêu ăn kiêng",
                         style = MaterialTheme.typography.titleMedium
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Hệ thống tự gợi ý theo đơn thuốc & bệnh nền của ${activeProfile.name}, hoặc bạn chọn thêm bên dưới:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MutedText
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        DietPlanCatalog.presets.forEach { preset ->
-                            FilterChip(
-                                selected = selectedConditionKey == preset.key,
-                                onClick = { selectedConditionKey = preset.key },
-                                label = { Text(preset.label) }
-                            )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = conditionInput,
+                            onValueChange = { typed ->
+                                conditionInput = typed
+                                val matched = DietPlanCatalog.presets.firstOrNull { preset ->
+                                    preset.label.equals(typed.trim(), ignoreCase = true) ||
+                                        preset.keywords.any { kw -> typed.lowercase().contains(kw) }
+                                }
+                                selectedConditionKey = matched?.key ?: "custom"
+                            },
+                            label = { Text("Nhập bệnh lý hoặc bấm ▾ chọn gợi ý") },
+                            placeholder = { Text("Vd: Viêm gan B, tiểu đường, mỡ máu...") },
+                            singleLine = true,
+                            trailingIcon = {
+                                IconButton(onClick = { conditionMenuExpanded = true }) {
+                                    Icon(
+                                        imageVector = Icons.Default.ArrowDropDown,
+                                        contentDescription = "Chọn bệnh lý gợi ý",
+                                        tint = TealPrimary
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        DropdownMenu(
+                            expanded = conditionMenuExpanded,
+                            onDismissRequest = { conditionMenuExpanded = false },
+                            modifier = Modifier.fillMaxWidth(0.85f)
+                        ) {
+                            DietPlanCatalog.presets.forEach { preset ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = preset.label,
+                                            fontWeight = if (selectedConditionKey == preset.key) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        selectedConditionKey = preset.key
+                                        conditionInput = preset.label
+                                        conditionMenuExpanded = false
+                                    }
+                                )
+                            }
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = extraPreference,
                         onValueChange = { extraPreference = it },
-                        label = { Text("Khẩu vị / lưu ý thêm (tùy chọn)") },
-                        placeholder = { Text("Vd: Không ăn hải sản, ăn nhạt, thích canh rau...") },
+                        label = { Text("Khẩu vị / dị ứng thực phẩm (tùy chọn)") },
+                        placeholder = { Text("Vd: Không ăn hải sản, ăn nhạt, thích canh cá...") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(Modifier.height(10.dp))
+
                     Button(
                         onClick = {
-                            onGenerateAiDiet(
-                                selectedPreset.key,
-                                selectedPreset.label,
-                                extraPreference
-                            )
+                            val labelToSend = conditionInput.trim().ifBlank { selectedPreset.label }
+                            val keyToSend = if (conditionInput.trim().equals(selectedPreset.label, ignoreCase = true)) {
+                                selectedPreset.key
+                            } else {
+                                selectedConditionKey
+                            }
+                            onGenerateAiDiet(keyToSend, labelToSend, extraPreference)
                         },
                         enabled = !isGeneratingDiet && hasAiReady,
                         modifier = Modifier.fillMaxWidth(),
