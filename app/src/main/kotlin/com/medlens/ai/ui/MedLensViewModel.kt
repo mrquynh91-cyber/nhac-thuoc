@@ -676,12 +676,27 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleReminderActive(reminder: MedicationReminder) {
-        val updated = reminder.copy(isActive = !reminder.isActive)
-        saveReminder(updated, notifyUser = false)
-        _snackbarMessage.value = if (updated.isActive) {
-            "Đã bật lịch nhắc ${updated.medicationName}"
+        val turningOn = !reminder.isActive
+        val restartCourse = turningOn &&
+            reminder.durationDays > 0 &&
+            (reminder.courseCompletedNotified || reminder.isCourseExpired())
+        val updated = if (restartCourse) {
+            reminder.copy(
+                isActive = true,
+                startDateKey = LocalMedicalStore.todayDateKey(),
+                courseCompletedNotified = false
+            )
         } else {
-            "Đã tạm tắt lịch nhắc ${updated.medicationName}"
+            reminder.copy(
+                isActive = turningOn,
+                courseCompletedNotified = if (turningOn) false else reminder.courseCompletedNotified
+            )
+        }
+        saveReminder(updated, notifyUser = false)
+        _snackbarMessage.value = when {
+            restartCourse -> "🔄 Đã bắt đầu liệu trình mới (${updated.durationDays} ngày) cho ${updated.medicationName}!"
+            updated.isActive -> "Đã bật lịch nhắc ${updated.medicationName}"
+            else -> "Đã tạm tắt lịch nhắc ${updated.medicationName}"
         }
     }
 
@@ -700,22 +715,44 @@ class MedLensViewModel(application: Application) : AndroidViewModel(application)
             status = status,
             profileId = dose.reminder.profileId
         )
-        _snackbarMessage.value = when (status) {
-            IntakeStatus.TAKEN -> "Đã đánh dấu uống ${dose.reminder.medicationName} lúc ${dose.scheduledTime}"
-            IntakeStatus.SKIPPED -> "Đã đánh dấu bỏ qua cữ ${dose.scheduledTime}"
+        val completedNow = if (status == IntakeStatus.TAKEN) {
+            localStore.checkAndCompleteFinalDayReminders(listOf(dose.reminder.id))
+        } else {
+            emptyList()
+        }
+        if (completedNow.isNotEmpty()) {
+            scheduler.rescheduleAll(localStore.reminders.value)
+            MedicationNotificationHelper.showCourseCompletedNotification(app, completedNow)
+            val finished = completedNow.first()
+            _snackbarMessage.value =
+                "🎉 Đã uống hết liệu trình ${finished.durationDays} ngày thuốc ${finished.medicationName} — app đã tự động tắt chuông!"
+        } else {
+            _snackbarMessage.value = when (status) {
+                IntakeStatus.TAKEN -> "Đã đánh dấu uống ${dose.reminder.medicationName} lúc ${dose.scheduledTime}"
+                IntakeStatus.SKIPPED -> "Đã đánh dấu bỏ qua cữ ${dose.scheduledTime}"
+            }
         }
         val cfg = settings.value
         if (cfg.telegramEnabled && cfg.hasTelegramConfigured) {
             val profileMap = profiles.value.associateBy { it.id }
             viewModelScope.launch {
                 when (status) {
-                    IntakeStatus.TAKEN -> if (cfg.telegramNotifyOnTaken) {
-                        TelegramNotifier.sendDoseTakenConfirmation(
-                            settings = cfg,
-                            scheduledTime = dose.scheduledTime,
-                            takenReminders = listOf(dose.reminder),
-                            profileMap = profileMap
-                        )
+                    IntakeStatus.TAKEN -> {
+                        if (cfg.telegramNotifyOnTaken) {
+                            TelegramNotifier.sendDoseTakenConfirmation(
+                                settings = cfg,
+                                scheduledTime = dose.scheduledTime,
+                                takenReminders = listOf(dose.reminder),
+                                profileMap = profileMap
+                            )
+                        }
+                        if (completedNow.isNotEmpty()) {
+                            TelegramNotifier.sendCourseCompletedNotification(
+                                settings = cfg,
+                                completedReminders = completedNow,
+                                profileMap = profileMap
+                            )
+                        }
                     }
                     IntakeStatus.SKIPPED -> if (cfg.telegramNotifyOnSnoozeOrSkip) {
                         TelegramNotifier.sendDoseSnoozedOrSkippedAlert(

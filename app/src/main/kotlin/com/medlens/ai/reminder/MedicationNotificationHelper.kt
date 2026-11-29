@@ -156,6 +156,37 @@ object MedicationNotificationHelper {
         }.getOrDefault(false)
     }
 
+    fun showCourseCompletedNotification(
+        context: Context,
+        completedReminders: List<MedicationReminder>
+    ) {
+        ensureChannel(context)
+        if (!hasNotificationPermission(context)) return
+        if (completedReminders.isEmpty()) return
+
+        val names = completedReminders.joinToString(", ") { it.medicationName }
+        val title = if (completedReminders.size == 1) {
+            "🎉 Đã hết liệu trình ${completedReminders.first().durationDays} ngày: ${completedReminders.first().medicationName}"
+        } else {
+            "🎉 Đã hoàn thành liệu trình ${completedReminders.size} loại thuốc"
+        }
+        val body = "App đã tự động tắt chuông nhắc cho $names. Nếu cần dùng tiếp, hãy nhớ mua thuốc mới hoặc tái khám bác sĩ."
+
+        val notificationId = ("course_done_${names}_${System.currentTimeMillis() / 60000}").hashCode()
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+        }
+    }
+
     fun mealOrder(timing: MealTiming): Int = when (timing) {
         MealTiming.BEFORE_MEAL -> 0
         MealTiming.WITH_MEAL -> 1

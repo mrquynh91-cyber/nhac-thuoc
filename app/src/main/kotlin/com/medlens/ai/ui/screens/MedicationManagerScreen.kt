@@ -380,8 +380,15 @@ fun MedicationManagerScreen(
                                         Text(
                                             text = progress,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = TealPrimary,
+                                            color = if (reminder.courseCompletedNotified || reminder.isCourseExpired()) NormalGreen else TealPrimary,
                                             fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    if (!reminder.isActive && (reminder.courseCompletedNotified || reminder.isCourseExpired())) {
+                                        Text(
+                                            text = "Đã tự tắt chuông • Gạt bật lại nếu bạn mua lọ mới",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MutedText
                                         )
                                     }
                                 }

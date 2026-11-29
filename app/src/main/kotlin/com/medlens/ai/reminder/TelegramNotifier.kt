@@ -251,6 +251,40 @@ object TelegramNotifier {
         return sendRawHtmlMessage(settings.telegramBotToken, settings.telegramChatId, text)
     }
 
+    suspend fun sendCourseCompletedNotification(
+        settings: AppSettings,
+        completedReminders: List<MedicationReminder>,
+        profileMap: Map<String, FamilyProfile>
+    ): Result<String> {
+        if (!settings.telegramEnabled || !settings.hasTelegramConfigured) {
+            return Result.success("skipped")
+        }
+        val eligible = completedReminders.filter { it.notifyTelegram }
+        if (eligible.isEmpty()) return Result.success("disabled_for_meds")
+
+        val profileNames = eligible
+            .mapNotNull { profileMap[it.profileId]?.name }
+            .distinct()
+            .joinToString(", ")
+
+        val text = buildString {
+            appendLine("🎉 <b>ĐÃ HOÀN THÀNH LIỆU TRÌNH THUỐC</b>")
+            if (profileNames.isNotBlank()) {
+                appendLine("👤 Hồ sơ: <b>${escapeHtml(profileNames)}</b>")
+            }
+            appendLine()
+            eligible.forEach { med ->
+                val qtyPart = med.totalQuantity.takeIf { it.isNotBlank() }?.let { " • ${escapeHtml(it)}" }.orEmpty()
+                appendLine("• <b>${escapeHtml(med.medicationName)}</b> (${escapeHtml(med.dosage)} • đủ ${med.durationDays} ngày$qtyPart)")
+            }
+            appendLine()
+            appendLine("🔕 App đã <b>tự động tắt chuông nhắc</b> cho thuốc đã uống hết liệu trình.")
+            append("📌 Nếu cần uống tiếp, hãy nhớ mua thuốc mới hoặc tái khám bác sĩ nhé!")
+        }
+
+        return sendRawHtmlMessage(settings.telegramBotToken, settings.telegramChatId, text)
+    }
+
     suspend fun sendRawHtmlMessage(
         botToken: String,
         chatId: String,

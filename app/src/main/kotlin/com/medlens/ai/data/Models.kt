@@ -257,12 +257,27 @@ data class MedicationReminder(
     val totalQuantity: String = "", // vd: 30 viên (1 lọ)
     val startDateKey: String = "", // yyyy-MM-dd
     val notifyTelegram: Boolean = true,
+    val courseCompletedNotified: Boolean = false,
     val note: String = "",
     val sourceRecordId: String? = null,
     val isActive: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {
+    fun isCourseExpired(today: LocalDate = LocalDate.now()): Boolean {
+        if (durationDays <= 0 || startDateKey.isBlank()) return false
+        val start = runCatching { LocalDate.parse(startDateKey) }.getOrNull() ?: return false
+        val elapsedDays = ChronoUnit.DAYS.between(start, today)
+        return elapsedDays >= durationDays.toLong()
+    }
+
+    fun isOnFinalDay(today: LocalDate = LocalDate.now()): Boolean {
+        if (durationDays <= 0 || startDateKey.isBlank()) return false
+        val start = runCatching { LocalDate.parse(startDateKey) }.getOrNull() ?: return false
+        val elapsedDays = ChronoUnit.DAYS.between(start, today)
+        return elapsedDays == (durationDays - 1).toLong()
+    }
+
     fun courseProgressSummary(today: LocalDate = LocalDate.now()): String? {
         val qty = totalQuantity.trim()
         if (durationDays <= 0) {
@@ -276,7 +291,7 @@ data class MedicationReminder(
         val remaining = (durationDays - elapsedDays).coerceAtLeast(0)
         val qtySuffix = if (qty.isNotBlank()) " • $qty" else ""
         return when {
-            remaining <= 0 -> "Đã hết liệu trình $durationDays ngày$qtySuffix"
+            courseCompletedNotified || remaining <= 0 -> "🎉 Đã hoàn thành liệu trình $durationDays ngày$qtySuffix"
             remaining <= 3 -> "⚠️ Sắp hết thuốc (còn $remaining/$durationDays ngày)$qtySuffix"
             else -> "Ngày $currentDay/$durationDays (còn $remaining ngày)$qtySuffix"
         }

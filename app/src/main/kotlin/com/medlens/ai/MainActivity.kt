@@ -37,7 +37,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.medlens.ai.data.IntakeStatus
+import com.medlens.ai.reminder.MedicationNotificationHelper
+import com.medlens.ai.reminder.TelegramNotifier
 import com.medlens.ai.ui.MainTab
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import com.medlens.ai.ui.MedLensViewModel
 import com.medlens.ai.ui.components.RecordDetailScreen
 import com.medlens.ai.ui.screens.AiChatScreen
@@ -65,9 +71,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Keep all active medication alarms freshly armed whenever user opens/returns to the app
+        // Auto-complete any expired medication courses and keep active alarms freshly armed
         (application as? MedLensApplication)?.let { app ->
+            val expiredNow = app.localStore.autoCompleteExpiredReminders()
             app.reminderScheduler.rescheduleAll(app.localStore.reminders.value)
+            if (expiredNow.isNotEmpty()) {
+                MedicationNotificationHelper.showCourseCompletedNotification(app, expiredNow)
+                val cfg = app.localStore.settings.value
+                if (cfg.telegramEnabled && cfg.hasTelegramConfigured) {
+                    val profileMap = app.localStore.profiles.value.associateBy { it.id }
+                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                        TelegramNotifier.sendCourseCompletedNotification(
+                            settings = cfg,
+                            completedReminders = expiredNow,
+                            profileMap = profileMap
+                        )
+                    }
+                }
+            }
         }
     }
 }

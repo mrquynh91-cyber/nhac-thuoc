@@ -33,6 +33,13 @@ class MedicationAlarmReceiver : BroadcastReceiver() {
             ?: LocalMedicalStore(appCtx)
         val scheduler = MedicationReminderScheduler(appCtx)
 
+        // First auto-complete any medication courses whose durationDays has finished!
+        val expiredNow = store.autoCompleteExpiredReminders()
+        if (expiredNow.isNotEmpty()) {
+            scheduler.rescheduleAll(store.reminders.value)
+            MedicationNotificationHelper.showCourseCompletedNotification(appCtx, expiredNow)
+        }
+
         val matchingReminders = store.reminders.value
             .filter { it.isActive && it.times.contains(scheduledTime) }
 
@@ -56,23 +63,35 @@ class MedicationAlarmReceiver : BroadcastReceiver() {
         }
 
         val settings = store.settings.value
-        val shouldSendTelegram = matchingReminders.isNotEmpty() &&
+        val shouldSendDueTelegram = matchingReminders.isNotEmpty() &&
             settings.telegramEnabled &&
             settings.telegramNotifyOnDue &&
             settings.hasTelegramConfigured
+        val shouldSendCompletedTelegram = expiredNow.isNotEmpty() &&
+            settings.telegramEnabled &&
+            settings.hasTelegramConfigured
 
-        if (shouldSendTelegram) {
+        if (shouldSendDueTelegram || shouldSendCompletedTelegram) {
             val profileMap = store.profiles.value.associateBy { it.id }
             val pendingResult = goAsync()
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                 try {
-                    TelegramNotifier.sendDueMedicationReminder(
-                        settings = settings,
-                        scheduledTime = scheduledTime,
-                        reminders = matchingReminders,
-                        profileMap = profileMap,
-                        isDemoTest = false
-                    )
+                    if (shouldSendCompletedTelegram) {
+                        TelegramNotifier.sendCourseCompletedNotification(
+                            settings = settings,
+                            completedReminders = expiredNow,
+                            profileMap = profileMap
+                        )
+                    }
+                    if (shouldSendDueTelegram) {
+                        TelegramNotifier.sendDueMedicationReminder(
+                            settings = settings,
+                            scheduledTime = scheduledTime,
+                            reminders = matchingReminders,
+                            profileMap = profileMap,
+                            isDemoTest = false
+                        )
+                    }
                 } finally {
                     runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                     pendingResult.finish()
@@ -108,20 +127,38 @@ class MedicationActionReceiver : BroadcastReceiver() {
                         profileId = reminder.profileId
                     )
                 }
-                if (matching.isNotEmpty() &&
+                val completedNow = store.checkAndCompleteFinalDayReminders(matching.map { it.id })
+                if (completedNow.isNotEmpty()) {
+                    MedicationReminderScheduler(appCtx).rescheduleAll(store.reminders.value)
+                    MedicationNotificationHelper.showCourseCompletedNotification(appCtx, completedNow)
+                }
+                val shouldSendTaken = matching.isNotEmpty() &&
                     settings.telegramEnabled &&
                     settings.telegramNotifyOnTaken &&
                     settings.hasTelegramConfigured
-                ) {
+                val shouldSendCompleted = completedNow.isNotEmpty() &&
+                    settings.telegramEnabled &&
+                    settings.hasTelegramConfigured
+
+                if (shouldSendTaken || shouldSendCompleted) {
                     val pendingResult = goAsync()
                     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                         try {
-                            TelegramNotifier.sendDoseTakenConfirmation(
-                                settings = settings,
-                                scheduledTime = scheduledTime,
-                                takenReminders = matching,
-                                profileMap = profileMap
-                            )
+                            if (shouldSendTaken) {
+                                TelegramNotifier.sendDoseTakenConfirmation(
+                                    settings = settings,
+                                    scheduledTime = scheduledTime,
+                                    takenReminders = matching,
+                                    profileMap = profileMap
+                                )
+                            }
+                            if (shouldSendCompleted) {
+                                TelegramNotifier.sendCourseCompletedNotification(
+                                    settings = settings,
+                                    completedReminders = completedNow,
+                                    profileMap = profileMap
+                                )
+                            }
                         } finally {
                             pendingResult.finish()
                         }

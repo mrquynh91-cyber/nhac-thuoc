@@ -372,6 +372,83 @@ class LocalMedicalStore(private val context: Context) {
         }
     }
 
+    /**
+     * Automatically turns off active reminders whose course durationDays has elapsed.
+     * Returns only the newly-completed reminders so callers can cancel alarms & notify user/Telegram once.
+     */
+    fun autoCompleteExpiredReminders(today: LocalDate = LocalDate.now()): List<MedicationReminder> {
+        synchronized(lock) {
+            val now = System.currentTimeMillis()
+            val newlyCompleted = mutableListOf<MedicationReminder>()
+            val updated = _reminders.value.map { reminder ->
+                if (reminder.isActive && reminder.isCourseExpired(today)) {
+                    val finished = reminder.copy(
+                        isActive = false,
+                        courseCompletedNotified = true,
+                        updatedAt = now
+                    )
+                    newlyCompleted.add(finished)
+                    finished
+                } else {
+                    reminder
+                }
+            }
+            if (newlyCompleted.isNotEmpty()) {
+                _reminders.value = updated
+                persistToDisk()
+            }
+            return newlyCompleted
+        }
+    }
+
+    /**
+     * Called right after marking dose(s) as TAKEN: if a medication is on its final day of the course
+     * and every scheduled dose for today is now marked TAKEN, automatically turn off future alarms!
+     */
+    fun checkAndCompleteFinalDayReminders(
+        reminderIds: Collection<String>,
+        today: LocalDate = LocalDate.now()
+    ): List<MedicationReminder> {
+        if (reminderIds.isEmpty()) return emptyList()
+        synchronized(lock) {
+            val todayKey = today.format(DateTimeFormatter.ISO_LOCAL_DATE)
+            val takenTodaySlotsByReminder = _intakeLogs.value
+                .filter { it.dateKey == todayKey && it.status == IntakeStatus.TAKEN }
+                .groupBy { it.reminderId }
+                .mapValues { (_, logs) -> logs.map { it.scheduledTime }.toSet() }
+
+            val now = System.currentTimeMillis()
+            val idSet = reminderIds.toSet()
+            val newlyCompleted = mutableListOf<MedicationReminder>()
+
+            val updated = _reminders.value.map { reminder ->
+                if (reminder.id in idSet && reminder.isActive && reminder.isOnFinalDay(today)) {
+                    val takenSlots = takenTodaySlotsByReminder[reminder.id].orEmpty()
+                    val allSlotsTaken = reminder.times.isNotEmpty() && reminder.times.all { it in takenSlots }
+                    if (allSlotsTaken) {
+                        val finished = reminder.copy(
+                            isActive = false,
+                            courseCompletedNotified = true,
+                            updatedAt = now
+                        )
+                        newlyCompleted.add(finished)
+                        finished
+                    } else {
+                        reminder
+                    }
+                } else {
+                    reminder
+                }
+            }
+
+            if (newlyCompleted.isNotEmpty()) {
+                _reminders.value = updated
+                persistToDisk()
+            }
+            return newlyCompleted
+        }
+    }
+
     fun getPendingDeletes(): PendingDeletes = synchronized(lock) {
         PendingDeletes(
             profileIds = deletedProfileIds.toMap(),

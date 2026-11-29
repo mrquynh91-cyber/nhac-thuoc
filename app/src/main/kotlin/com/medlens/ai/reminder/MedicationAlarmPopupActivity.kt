@@ -119,15 +119,29 @@ class MedicationAlarmPopupActivity : ComponentActivity() {
                                     profileId = reminder.profileId
                                 )
                             }
+                            val completedNow = store.checkAndCompleteFinalDayReminders(takenList.map { it.id })
+                            if (completedNow.isNotEmpty()) {
+                                MedicationReminderScheduler(applicationContext).rescheduleAll(store.reminders.value)
+                                MedicationNotificationHelper.showCourseCompletedNotification(applicationContext, completedNow)
+                            }
                             val cfg = store.settings.value
-                            if (takenList.isNotEmpty() && cfg.telegramEnabled && cfg.telegramNotifyOnTaken && cfg.hasTelegramConfigured) {
+                            if (cfg.telegramEnabled && cfg.hasTelegramConfigured) {
                                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                                    TelegramNotifier.sendDoseTakenConfirmation(
-                                        settings = cfg,
-                                        scheduledTime = scheduledTime,
-                                        takenReminders = takenList,
-                                        profileMap = profileMap
-                                    )
+                                    if (takenList.isNotEmpty() && cfg.telegramNotifyOnTaken) {
+                                        TelegramNotifier.sendDoseTakenConfirmation(
+                                            settings = cfg,
+                                            scheduledTime = scheduledTime,
+                                            takenReminders = takenList,
+                                            profileMap = profileMap
+                                        )
+                                    }
+                                    if (completedNow.isNotEmpty()) {
+                                        TelegramNotifier.sendCourseCompletedNotification(
+                                            settings = cfg,
+                                            completedReminders = completedNow,
+                                            profileMap = profileMap
+                                        )
+                                    }
                                 }
                             }
                         }

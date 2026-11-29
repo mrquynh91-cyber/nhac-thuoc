@@ -272,8 +272,10 @@ fun AddEditMedicationReminderDialog(
                         return@Button
                     }
                     val parsedDays = durationDaysInput.toIntOrNull()?.coerceIn(0, 365) ?: 0
+                    val wasExpiredOrDone = initial != null && (initial.courseCompletedNotified || initial.isCourseExpired())
                     val resolvedStartDate = when {
                         parsedDays <= 0 -> ""
+                        wasExpiredOrDone -> LocalMedicalStore.todayDateKey()
                         !initial?.startDateKey.isNullOrBlank() -> initial!!.startDateKey
                         else -> LocalMedicalStore.todayDateKey()
                     }
@@ -288,6 +290,8 @@ fun AddEditMedicationReminderDialog(
                             totalQuantity = totalQuantity.trim(),
                             startDateKey = resolvedStartDate,
                             notifyTelegram = notifyTelegram,
+                            courseCompletedNotified = if (wasExpiredOrDone) false else initial.courseCompletedNotified,
+                            isActive = if (wasExpiredOrDone) true else initial.isActive,
                             note = note.trim()
                         )
                     } else {
