@@ -6,7 +6,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,19 +19,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.MonitorHeart
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -100,6 +109,7 @@ fun FamilyRecordsScreen(
     onOpenSettings: () -> Unit
 ) {
     var selectedSubTab by remember { mutableIntStateOf(initialSubTab) }
+    var showMemberPickerDialog by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialSubTab) {
@@ -109,8 +119,8 @@ fun FamilyRecordsScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Family Member Filter Row + Top-right Settings button
-        Column(modifier = Modifier.padding(fromHorizontal = 16.dp, top = 14.dp, bottom = 6.dp)) {
+        // Compact Header + Single-Row Scalable Family Member Picker
+        Column(modifier = Modifier.padding(fromHorizontal = 16.dp, top = 14.dp, bottom = 8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -129,26 +139,87 @@ fun FamilyRecordsScreen(
                 }
             }
             Spacer(Modifier.height(6.dp))
-            LazyRow(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(profiles, key = { it.id }) { prof ->
-                    FilterChip(
-                        selected = prof.id == activeProfile.id,
-                        onClick = { onSelectProfile(prof.id) },
-                        label = { Text(prof.name, fontWeight = FontWeight.SemiBold) }
-                    )
-                }
-                item {
-                    OutlinedButton(
-                        onClick = { showAddMemberDialog = true },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                Surface(
+                    color = TealLightContainer.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, TealPrimary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { showMemberPickerDialog = true }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Thêm người")
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = null,
+                            tint = TealDark,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        val subtitle = activeProfile.fullName
+                            .takeIf { it.isNotBlank() && !it.equals(activeProfile.name, ignoreCase = true) }
+                            ?: activeProfile.relationship
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = activeProfile.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = TealDark,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (subtitle.isNotBlank()) {
+                                Text(
+                                    text = " • $subtitle",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            color = Color.White,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "${profiles.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = TealDark,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = "Chọn thành viên",
+                            tint = TealDark,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
+                }
+
+                OutlinedButton(
+                    onClick = { showAddMemberDialog = true },
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("Thêm", maxLines = 1)
                 }
             }
         }
@@ -193,6 +264,22 @@ fun FamilyRecordsScreen(
                 onSyncProfilesFromRecords = onSyncProfilesFromRecords
             )
         }
+    }
+
+    if (showMemberPickerDialog) {
+        FamilyMemberPickerDialog(
+            profiles = profiles,
+            activeProfileId = activeProfile.id,
+            onDismiss = { showMemberPickerDialog = false },
+            onSelectProfile = { profileId ->
+                onSelectProfile(profileId)
+                showMemberPickerDialog = false
+            },
+            onAddNewMember = {
+                showMemberPickerDialog = false
+                showAddMemberDialog = true
+            }
+        )
     }
 
     if (showAddMemberDialog) {
@@ -720,6 +807,180 @@ private fun AddFamilyMemberDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Hủy")
+            }
+        }
+    )
+}
+
+@Composable
+private fun FamilyMemberPickerDialog(
+    profiles: List<FamilyProfile>,
+    activeProfileId: String,
+    onDismiss: () -> Unit,
+    onSelectProfile: (String) -> Unit,
+    onAddNewMember: () -> Unit
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredProfiles = remember(profiles, searchQuery) {
+        val normQuery = FamilyProfile.stripVietnameseAccents(searchQuery)
+        if (normQuery.isBlank()) {
+            profiles
+        } else {
+            profiles.filter { prof ->
+                FamilyProfile.stripVietnameseAccents(prof.name).contains(normQuery) ||
+                    FamilyProfile.stripVietnameseAccents(prof.fullName).contains(normQuery) ||
+                    FamilyProfile.stripVietnameseAccents(prof.relationship).contains(normQuery)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Chọn thành viên (${profiles.size} người)",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (profiles.size >= 5) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Tìm tên, họ tên, quan hệ...") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MutedText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotBlank()) {
+                                IconButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Xóa tìm kiếm",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (filteredProfiles.isEmpty()) {
+                    Text(
+                        text = "Không tìm thấy thành viên nào khớp \"$searchQuery\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedText,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 340.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(filteredProfiles, key = { it.id }) { prof ->
+                            val isSelected = prof.id == activeProfileId
+                            val metaParts = buildList {
+                                if (prof.fullName.isNotBlank() && !prof.fullName.equals(prof.name, ignoreCase = true)) {
+                                    add(prof.fullName)
+                                }
+                                if (prof.relationship.isNotBlank()) add(prof.relationship)
+                                prof.calculatedAge()?.let { add("$it tuổi") }
+                            }
+                            Surface(
+                                color = if (isSelected) TealLightContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) TealPrimary else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onSelectProfile(prof.id) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isSelected) TealPrimary else TealLightContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = prof.name.trim().firstOrNull()?.uppercase() ?: "?",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSelected) Color.White else TealDark
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = prof.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                            color = if (isSelected) TealDark else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (metaParts.isNotEmpty()) {
+                                            Text(
+                                                text = metaParts.joinToString(" • "),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MutedText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    if (isSelected) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = "Đang chọn",
+                                            tint = TealPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            FilledTonalButton(onClick = onAddNewMember) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Thêm người mới")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Đóng")
             }
         }
     )

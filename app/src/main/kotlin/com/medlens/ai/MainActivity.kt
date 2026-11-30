@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.medlens.ai.data.IntakeStatus
+import com.medlens.ai.ota.OtaUpdateState
 import com.medlens.ai.reminder.MedicationNotificationHelper
 import com.medlens.ai.reminder.TelegramNotifier
 import com.medlens.ai.ui.MainTab
@@ -57,6 +58,8 @@ import com.medlens.ai.ui.screens.SyncAndOtaScreen
 import com.medlens.ai.ui.theme.MedLensTheme
 
 class MainActivity : ComponentActivity() {
+    private var lastAutoOtaCheckMs: Long = 0L
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -88,6 +91,27 @@ class MainActivity : ComponentActivity() {
                             profileMap = profileMap
                         )
                     }
+                }
+            }
+            // Refresh OTA update status when returning to the app (throttled to every 5 minutes)
+            val cfg = app.localStore.settings.value
+            val nowMs = System.currentTimeMillis()
+            val curOtaState = app.otaUpdater.state.value
+            val canRecheckOta = curOtaState is OtaUpdateState.Idle ||
+                curOtaState is OtaUpdateState.UpToDate ||
+                curOtaState is OtaUpdateState.Error
+            if (cfg.autoCheckOta &&
+                cfg.githubOtaRepo.isNotBlank() &&
+                canRecheckOta &&
+                nowMs - lastAutoOtaCheckMs >= 5L * 60L * 1000L
+            ) {
+                lastAutoOtaCheckMs = nowMs
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    app.otaUpdater.checkForUpdate(
+                        repoSlug = cfg.githubOtaRepo,
+                        currentVersion = BuildConfig.VERSION_NAME,
+                        githubToken = cfg.githubOtaToken
+                    )
                 }
             }
         }
