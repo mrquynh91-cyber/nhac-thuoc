@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import com.medlens.ai.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -13,10 +14,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,6 +27,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -46,19 +55,99 @@ data class GeminiEndpointConfig(
     val proxyToken: String = ""
 ) {
     val cleanApiKey: String get() = apiKey.replace(Regex("\\s+"), "")
-    val cleanProxyUrl: String get() = proxyUrl.trim().trimEnd('/')
-    val cleanProxyToken: String get() = proxyToken.trim()
+    val cleanProxyUrl: String get() = proxyUrl.trim().trimEnd('/').ifEmpty {
+        BuildConfig.GEMINI_PROXY_URL.trim().trimEnd('/')
+    }
+    val cleanProxyToken: String get() = proxyToken.trim().ifEmpty {
+        BuildConfig.GEMINI_PROXY_TOKEN.trim()
+    }
 
-    val useProxy: Boolean get() = cleanApiKey.isEmpty() && cleanProxyUrl.isNotEmpty()
-    val isReady: Boolean get() = cleanApiKey.isNotEmpty() || cleanProxyUrl.isNotEmpty()
+    val hasDirectRoute: Boolean get() = cleanApiKey.isNotEmpty()
+    val hasProxyRoute: Boolean get() = cleanProxyUrl.isNotEmpty()
+    val useProxy: Boolean get() = !hasDirectRoute && hasProxyRoute
+    val isReady: Boolean get() = hasDirectRoute || hasProxyRoute
+
+    /**
+     * Ordered transport routes: if a personal API key is set, tries Direct first and
+     * automatically fails over to the Cloudflare Worker proxy on DNS/timeout/quota errors.
+     * If no personal API key is set, uses the Cloudflare Worker proxy directly.
+     */
+    internal fun orderedRoutes(): List<Boolean> = when {
+        hasDirectRoute && hasProxyRoute -> listOf(false, true)
+        hasProxyRoute -> listOf(true)
+        hasDirectRoute -> listOf(false)
+        else -> emptyList()
+    }
+}
+
+/**
+ * IPv4-first DNS resolver with Cloudflare 1.1.1.1 / 1.0.0.1 DNS-over-HTTPS fallback.
+ * Prevents broken IPv6 timeouts and local Wi-Fi/ISP DNS resolution failures on Android.
+ */
+private class ResilientDns(
+    private val json: Json = Json { ignoreUnknownKeys = true }
+) : Dns {
+    private val dohClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val systemResolved = runCatching { Dns.SYSTEM.lookup(hostname) }.getOrNull()
+        if (!systemResolved.isNullOrEmpty()) {
+            val ipv4 = systemResolved.filterIsInstance<Inet4Address>()
+            val ipv6 = systemResolved.filterNot { it is Inet4Address }
+            return ipv4 + ipv6
+        }
+
+        // System DNS failed (UnknownHostException on flaky Wi-Fi / Wi-Fi↔4G handoff) -> fallback to DoH by IP
+        val dohResolved = resolveViaDoh(hostname, "1.1.1.1")
+            .ifEmpty { resolveViaDoh(hostname, "1.0.0.1") }
+        if (dohResolved.isNotEmpty()) {
+            return dohResolved
+        }
+
+        throw UnknownHostException("Unable to resolve host \"$hostname\"")
+    }
+
+    private fun resolveViaDoh(hostname: String, resolverIp: String): List<InetAddress> {
+        return runCatching {
+            val encoded = URLEncoder.encode(hostname, "UTF-8")
+            val req = Request.Builder()
+                .url("https://$resolverIp/dns-query?name=$encoded&type=A")
+                .header("Accept", "application/dns-json")
+                .get()
+                .build()
+            dohClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                val body = resp.body?.string().orEmpty()
+                val answers = json.parseToJsonElement(body).jsonObject["Answer"]?.jsonArray
+                    ?: return@runCatching emptyList()
+                answers.mapNotNull { el ->
+                    val obj = el.jsonObject
+                    val type = obj["type"]?.jsonPrimitive?.intOrNull
+                    val data = obj["data"]?.jsonPrimitive?.contentOrNull?.trim()
+                    if (type == 1 && !data.isNullOrBlank()) {
+                        runCatching { InetAddress.getByName(data) }.getOrNull()
+                    } else {
+                        null
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
 }
 
 class GeminiRepository(
     private val context: Context,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(100, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .dns(ResilientDns())
+        .retryOnConnectionFailure(true)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(55, TimeUnit.SECONDS)
+        .writeTimeout(45, TimeUnit.SECONDS)
         .build()
 ) {
     private val json = Json {
@@ -66,6 +155,10 @@ class GeminiRepository(
         isLenient = true
         coerceInputValues = true
     }
+
+    // Circuit-breaker: if Direct route fails and Cloudflare Proxy succeeds, prefer Proxy for 30 min
+    @Volatile
+    private var preferProxyUntilMs: Long = 0L
 
     suspend fun analyzeMedicalAttachments(
         attachments: List<ScanAttachment>,
@@ -807,7 +900,83 @@ class GeminiRepository(
         onModelAutoSwitched: ((String) -> Unit)?
     ): String {
         val primary = normalizeModelId(preferredModel).ifEmpty { AppSettings.DEFAULT_GEMINI_MODEL }
-        val firstAttempt = postGenerateContent(primary, endpoint, requestJson)
+        val baseRoutes = endpoint.orderedRoutes()
+        val routes = if (baseRoutes.size == 2 && System.currentTimeMillis() < preferProxyUntilMs) {
+            listOf(true, false)
+        } else {
+            baseRoutes
+        }
+        if (routes.isEmpty()) {
+            throw IllegalStateException("Chưa cấu hình máy chủ AI hoặc Gemini API Key.")
+        }
+
+        var lastException: Throwable? = null
+        var lastHttpAttempt: RawApiAttempt? = null
+
+        for ((routeIdx, useProxyRoute) in routes.withIndex()) {
+            try {
+                val body = executeOnRouteWithModelFallback(
+                    primary = primary,
+                    endpoint = endpoint,
+                    useProxyRoute = useProxyRoute,
+                    requestJson = requestJson,
+                    onModelAutoSwitched = onModelAutoSwitched
+                )
+                if (useProxyRoute && routeIdx > 0) {
+                    preferProxyUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L
+                }
+                return body
+            } catch (httpErr: GeminiHttpException) {
+                lastHttpAttempt = httpErr.attempt
+                val canFailoverRoute = routeIdx < routes.lastIndex &&
+                    (httpErr.attempt.code == 429 || httpErr.attempt.code == 503 || httpErr.attempt.code == 500 || httpErr.attempt.code == 403 || httpErr.attempt.code == 401)
+                if (!canFailoverRoute) {
+                    throw IllegalStateException(
+                        parseGeminiError(httpErr.attempt.code, httpErr.attempt.body, httpErr.attempt.model)
+                    )
+                }
+            } catch (ioErr: IOException) {
+                lastException = ioErr
+                // Evict stale sockets after Wi-Fi/4G switch before retrying or failing over
+                runCatching { httpClient.connectionPool.evictAll() }
+                if (routeIdx == routes.lastIndex) {
+                    // One quick retry on the last available route for transient DNS/timeout hiccups
+                    runCatching { Thread.sleep(600) }
+                    try {
+                        return executeOnRouteWithModelFallback(
+                            primary = primary,
+                            endpoint = endpoint,
+                            useProxyRoute = useProxyRoute,
+                            requestJson = requestJson,
+                            onModelAutoSwitched = onModelAutoSwitched
+                        )
+                    } catch (retryHttp: GeminiHttpException) {
+                        throw IllegalStateException(
+                            parseGeminiError(retryHttp.attempt.code, retryHttp.attempt.body, retryHttp.attempt.model)
+                        )
+                    } catch (retryIo: IOException) {
+                        throw IllegalStateException(formatNetworkError(retryIo), retryIo)
+                    }
+                }
+            }
+        }
+
+        lastHttpAttempt?.let {
+            throw IllegalStateException(parseGeminiError(it.code, it.body, it.model))
+        }
+        throw IllegalStateException(formatNetworkError(lastException))
+    }
+
+    private class GeminiHttpException(val attempt: RawApiAttempt) : RuntimeException()
+
+    private fun executeOnRouteWithModelFallback(
+        primary: String,
+        endpoint: GeminiEndpointConfig,
+        useProxyRoute: Boolean,
+        requestJson: String,
+        onModelAutoSwitched: ((String) -> Unit)?
+    ): String {
+        val firstAttempt = postGenerateContent(primary, endpoint, useProxyRoute, requestJson)
         if (firstAttempt.isSuccess) return firstAttempt.body
 
         val isRetriableOverload = firstAttempt.code == 503 || firstAttempt.code == 429 || firstAttempt.code == 500
@@ -816,11 +985,11 @@ class GeminiRepository(
         if (isModelNotFound || isRetriableOverload) {
             if (isRetriableOverload) {
                 runCatching { Thread.sleep(500) }
-                val quickRetry = postGenerateContent(primary, endpoint, requestJson)
+                val quickRetry = postGenerateContent(primary, endpoint, useProxyRoute, requestJson)
                 if (quickRetry.isSuccess) return quickRetry.body
             }
 
-            val discovered = if (isModelNotFound) discoverAvailableGeminiModels(endpoint) else emptyList()
+            val discovered = if (isModelNotFound) discoverAvailableGeminiModels(endpoint, useProxyRoute) else emptyList()
             val fallbackCandidates = (discovered + listOf(
                 "gemini-4-hydrogen",
                 "gemini-3.8-flash",
@@ -835,7 +1004,7 @@ class GeminiRepository(
 
             var lastError = firstAttempt
             for (candidate in fallbackCandidates.take(5)) {
-                val retry = postGenerateContent(candidate, endpoint, requestJson)
+                val retry = postGenerateContent(candidate, endpoint, useProxyRoute, requestJson)
                 if (retry.isSuccess) {
                     if (isModelNotFound) {
                         onModelAutoSwitched?.invoke(candidate)
@@ -845,10 +1014,10 @@ class GeminiRepository(
                 lastError = retry
                 if (retry.code != 404 && retry.code != 503 && retry.code != 429) break
             }
-            throw IllegalStateException(parseGeminiError(lastError.code, lastError.body, lastError.model))
+            throw GeminiHttpException(lastError)
         }
 
-        throw IllegalStateException(parseGeminiError(firstAttempt.code, firstAttempt.body, primary))
+        throw GeminiHttpException(firstAttempt)
     }
 
     private data class RawApiAttempt(
@@ -861,9 +1030,10 @@ class GeminiRepository(
     private fun postGenerateContent(
         modelId: String,
         endpoint: GeminiEndpointConfig,
+        useProxyRoute: Boolean,
         requestJson: String
     ): RawApiAttempt {
-        val baseUrl = if (endpoint.useProxy) {
+        val baseUrl = if (useProxyRoute) {
             endpoint.cleanProxyUrl
         } else {
             "https://generativelanguage.googleapis.com"
@@ -873,7 +1043,7 @@ class GeminiRepository(
             .url(url)
             .post(requestJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
 
-        if (endpoint.useProxy) {
+        if (useProxyRoute) {
             if (endpoint.cleanProxyToken.isNotEmpty()) {
                 reqBuilder.header("x-hieudon-token", endpoint.cleanProxyToken)
             }
@@ -891,9 +1061,12 @@ class GeminiRepository(
         }
     }
 
-    private fun discoverAvailableGeminiModels(endpoint: GeminiEndpointConfig): List<String> {
+    private fun discoverAvailableGeminiModels(
+        endpoint: GeminiEndpointConfig,
+        useProxyRoute: Boolean = endpoint.useProxy
+    ): List<String> {
         return runCatching {
-            val baseUrl = if (endpoint.useProxy) {
+            val baseUrl = if (useProxyRoute) {
                 endpoint.cleanProxyUrl
             } else {
                 "https://generativelanguage.googleapis.com"
@@ -902,7 +1075,7 @@ class GeminiRepository(
                 .url("$baseUrl/v1beta/models?pageSize=100")
                 .get()
 
-            if (endpoint.useProxy) {
+            if (useProxyRoute) {
                 if (endpoint.cleanProxyToken.isNotEmpty()) {
                     reqBuilder.header("x-hieudon-token", endpoint.cleanProxyToken)
                 }
@@ -1221,6 +1394,21 @@ class GeminiRepository(
             429 -> "Gemini API đã vượt hạn mức tạm thời (429). Vui lòng thử lại sau ít phút."
             503 -> "Máy chủ Gemini đang quá tải tạm thời (503) sau khi đã tự động chuyển model dự phòng. Bạn vui lòng bấm gửi lại sau vài giây nhé."
             else -> "Lỗi gọi Gemini API ($code - $modelId): ${serverMsg ?: body.take(200)}"
+        }
+    }
+
+    companion object {
+        internal fun formatNetworkError(err: Throwable?): String {
+            return when (err) {
+                is UnknownHostException ->
+                    "Không thể phân giải địa chỉ máy chủ AI (lỗi DNS hoặc mạng yếu). Đã tự thử máy chủ dự phòng nhưng chưa có kết nối Internet — bạn kiểm tra lại Wi-Fi/4G rồi bấm gửi lại nhé."
+                is SocketTimeoutException ->
+                    "Máy chủ AI phản hồi chậm (hết thời gian chờ) kể cả sau khi đã tự chuyển máy chủ dự phòng. Bạn vui lòng bấm gửi lại sau vài giây nhé."
+                is IOException ->
+                    "Kết nối mạng bị gián đoạn khi gửi câu hỏi tới AI (${err.localizedMessage ?: "lỗi mạng"}). Bạn kiểm tra Wi-Fi/4G rồi thử lại nhé."
+                else ->
+                    err?.localizedMessage ?: "Không thể kết nối máy chủ AI lúc này. Vui lòng thử lại sau."
+            }
         }
     }
 }
