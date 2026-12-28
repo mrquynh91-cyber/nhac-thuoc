@@ -36,6 +36,7 @@ import java.net.UnknownHostException
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class ScanAttachment(
@@ -64,16 +65,16 @@ data class GeminiEndpointConfig(
 
     val hasDirectRoute: Boolean get() = cleanApiKey.isNotEmpty()
     val hasProxyRoute: Boolean get() = cleanProxyUrl.isNotEmpty()
-    val useProxy: Boolean get() = !hasDirectRoute && hasProxyRoute
+    val useProxy: Boolean get() = hasProxyRoute
     val isReady: Boolean get() = hasDirectRoute || hasProxyRoute
 
     /**
-     * Ordered transport routes: if a personal API key is set, tries Direct first and
-     * automatically fails over to the Cloudflare Worker proxy on DNS/timeout/quota errors.
-     * If no personal API key is set, uses the Cloudflare Worker proxy directly.
+     * Ordered transport routes: always prefer the Cloudflare Worker edge proxy first when
+     * configured (faster Anycast routing + 2 rotating keys + avoids local ISP DNS/IPv6 hangs),
+     * with automatic failover to the personal Direct API key if set.
      */
     internal fun orderedRoutes(): List<Boolean> = when {
-        hasDirectRoute && hasProxyRoute -> listOf(false, true)
+        hasProxyRoute && hasDirectRoute -> listOf(true, false)
         hasProxyRoute -> listOf(true)
         hasDirectRoute -> listOf(false)
         else -> emptyList()
@@ -145,9 +146,9 @@ class GeminiRepository(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .dns(ResilientDns())
         .retryOnConnectionFailure(true)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(55, TimeUnit.SECONDS)
-        .writeTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(40, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 ) {
     private val json = Json {
@@ -156,9 +157,12 @@ class GeminiRepository(
         coerceInputValues = true
     }
 
-    // Circuit-breaker: if Direct route fails and Cloudflare Proxy succeeds, prefer Proxy for 30 min
+    // Circuit-breaker: if primary route fails and secondary succeeds, prefer the working route for 30 min
     @Volatile
-    private var preferProxyUntilMs: Long = 0L
+    private var preferDirectUntilMs: Long = 0L
+
+    // Per-model cache for fastest supported thinkingConfig mode in interactive chat
+    private val modelFastThinkingCache = ConcurrentHashMap<String, FastThinkingMode>()
 
     suspend fun analyzeMedicalAttachments(
         attachments: List<ScanAttachment>,
@@ -252,11 +256,12 @@ class GeminiRepository(
                     })
                 })
                 put("contents", buildJsonArray {
-                    record.chatHistory.takeLast(8).forEach { msg ->
+                    record.chatHistory.takeLast(6).forEach { msg ->
+                        val condensed = if (msg.isUser) msg.text else msg.text.take(380)
                         add(buildJsonObject {
                             put("role", if (msg.isUser) "user" else "model")
                             put("parts", buildJsonArray {
-                                add(buildJsonObject { put("text", msg.text) })
+                                add(buildJsonObject { put("text", condensed) })
                             })
                         })
                     }
@@ -269,6 +274,7 @@ class GeminiRepository(
                 })
                 put("generationConfig", buildJsonObject {
                     put("temperature", 0.3)
+                    put("maxOutputTokens", 700)
                 })
             }
 
@@ -276,7 +282,8 @@ class GeminiRepository(
                 preferredModel = modelName,
                 endpoint = endpoint,
                 requestJson = root.toString(),
-                onModelAutoSwitched = onModelAutoSwitched
+                onModelAutoSwitched = onModelAutoSwitched,
+                fastChatMode = true
             )
             extractCandidateText(responseBody)
         }
@@ -446,10 +453,10 @@ class GeminiRepository(
                 - Đọc hiểu mọi xét nghiệm cận lâm sàng, siêu âm, X-quang, CT/MRI, vắc-xin, chế độ dinh dưỡng bệnh lý và hướng dẫn chăm sóc / sơ cứu an toàn.
 
                 Nguyên tắc trả lời bắt buộc:
-                1. Luôn trả lời trực diện, đầy đủ kiến thức chuyên môn nhưng diễn đạt bằng tiếng Việt đời thường, rõ ràng theo từng ý gạch đầu dòng ngắn gọn (tránh trả lời chung chung kiểu né tránh).
-                2. Ví dụ khi người dùng hỏi "bị viêm gan B thì uống thuốc nào", hãy giải thích cụ thể: không phải ai mang virus cũng cần uống ngay; nêu rõ các thuốc kháng virus chuẩn hiện nay bác sĩ thường kê (như Tenofovir TDF/TAF, Entecavir), các xét nghiệm cần làm để quyết định điều trị (HBeAg, HBV-DNA, ALT, siêu âm/đo độ đàn hồi gan), và lưu ý uống đều không tự ngưng.
-                3. Kết hợp thông tin hồ sơ sức khỏe, thuốc đang uống và phiếu khám bên dưới nếu câu hỏi có liên quan trực tiếp đến người bệnh.
-                4. Đảm bảo an toàn y khoa: nêu rõ thông tin mang tính tham khảo y khoa, không thay thế đơn kê trực tiếp của bác sĩ chuyên khoa (đặc biệt với thuốc kê đơn như kháng sinh, kháng virus, tim mạch) và cảnh báo dấu hiệu cấp cứu cần đi viện ngay nếu có.
+                1. Trả lời TRỰC DIỆN, SÚC TÍCH, DỄ ĐỌC trên điện thoại bằng tiếng Việt đời thường (khoảng 4–6 gạch đầu dòng ngắn gọn; chỉ viết dài hơn nếu người dùng hỏi chi tiết sâu).
+                2. Nếu hỏi về thuốc/bệnh (vd: viêm gan B uống thuốc gì), nêu rõ hoạt chất/nhóm thuốc chuẩn thường kê (Tenofovir TDF/TAF, Entecavir), xét nghiệm quyết định điều trị (HBeAg, HBV-DNA, ALT) và lưu ý an toàn.
+                3. Kết hợp thông tin hồ sơ sức khỏe, thuốc đang uống và phiếu khám bên dưới nếu liên quan.
+                4. Đảm bảo an toàn y khoa: ghi ngắn gọn 1 dòng tham khảo y khoa không thay thế đơn bác sĩ và cảnh báo dấu hiệu cấp cứu nếu có.
 
                 $profileSummary
                 Thuốc đang đặt lịch nhắc:
@@ -465,11 +472,12 @@ class GeminiRepository(
                     })
                 })
                 put("contents", buildJsonArray {
-                    chatHistory.takeLast(12).forEach { msg ->
+                    chatHistory.takeLast(6).forEach { msg ->
+                        val condensed = if (msg.isUser) msg.text else msg.text.take(380)
                         add(buildJsonObject {
                             put("role", if (msg.isUser) "user" else "model")
                             put("parts", buildJsonArray {
-                                add(buildJsonObject { put("text", msg.text) })
+                                add(buildJsonObject { put("text", condensed) })
                             })
                         })
                     }
@@ -482,6 +490,7 @@ class GeminiRepository(
                 })
                 put("generationConfig", buildJsonObject {
                     put("temperature", 0.35)
+                    put("maxOutputTokens", 850)
                 })
             }
 
@@ -489,7 +498,8 @@ class GeminiRepository(
                 preferredModel = modelName,
                 endpoint = endpoint,
                 requestJson = root.toString(),
-                onModelAutoSwitched = onModelAutoSwitched
+                onModelAutoSwitched = onModelAutoSwitched,
+                fastChatMode = true
             )
             extractCandidateText(responseBody)
         }
@@ -501,9 +511,9 @@ class GeminiRepository(
                 ?: throw IllegalArgumentException("Không thể đọc hình ảnh đã chọn.")
             val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
                 ?: throw IllegalArgumentException("Tệp đã chọn không phải hình ảnh hợp lệ.")
-            val resized = resizeKeepingAspect(decoded, maxDimension = 1280)
+            val resized = resizeKeepingAspect(decoded, maxDimension = 960)
             val outStream = ByteArrayOutputStream()
-            resized.compress(Bitmap.CompressFormat.JPEG, 82, outStream)
+            resized.compress(Bitmap.CompressFormat.JPEG, 72, outStream)
             val compressedBytes = outStream.toByteArray()
             if (resized !== decoded) resized.recycle()
             decoded.recycle()
@@ -553,19 +563,19 @@ class GeminiRepository(
                     focusedRecord.copy(chatHistory = emptyList(), localImagePath = null, localAttachmentPaths = emptyList())
                 )
             } else {
-                recentRecords.take(3).joinToString("\n") { rec ->
-                    "- [${rec.recordDate}] ${rec.title}: ${rec.overallSummary.take(160)}"
+                recentRecords.take(2).joinToString("\n") { rec ->
+                    "- [${rec.recordDate}] ${rec.title}: ${rec.overallSummary.take(100)}"
                 }.ifBlank { "Chưa có phiếu khám." }
             }
 
             val systemText = """
-                Bạn là Trợ lý Chuyên môn Y khoa & Dược lý tiếng Việt trong ứng dụng "Hiểu Đơn" (MedRead VN).
-                Người dùng vừa gửi kèm một HÌNH ẢNH để hỏi đáp trực tiếp (có thể là vỏ hộp/lọ thuốc, vỉ thuốc, phiếu xét nghiệm, màn hình máy đo huyết áp/đường huyết, thực phẩm ăn uống, hoặc tổn thương ngoài da...).
+                Bạn là Trợ lý Y khoa & Dược lý tiếng Việt trong ứng dụng "Hiểu Đơn" (MedRead VN).
+                Người dùng vừa gửi HÌNH ẢNH để hỏi trực tiếp (thuốc/sản phẩm y tế, phiếu khám, máy đo, món ăn...).
                 Nguyên tắc trả lời bắt buộc:
-                1. Quan sát thật kỹ mọi chữ viết, hàm lượng, hoạt chất, số đo hoặc dấu hiệu trong ảnh; giải thích trực diện, rõ ràng, dễ hiểu bằng gạch đầu dòng tiếng Việt đời thường.
-                2. Nếu ảnh mờ không đọc chắc chắn tên thuốc/con số, nói rõ phần nào bị mờ và nhắc xác nhận lại với bác sĩ/dược sĩ — tuyệt đối không bịa số liệu.
-                3. Đối chiếu với hồ sơ thể trạng, bệnh nền, dị ứng và danh sách thuốc đang uống bên dưới (cảnh báo ngay nếu thấy trùng hoạt chất, tương tác thuốc hoặc thực phẩm cần kiêng).
-                4. Đảm bảo an toàn y khoa: nêu rõ thông tin mang tính tham khảo, không thay thế chẩn đoán trực tiếp của bác sĩ và nhắc dấu hiệu cần đi khám ngay nếu có.
+                1. Đọc kỹ tên sản phẩm, hàm lượng, hướng dẫn sử dụng trong ảnh; trả lời TRỰC DIỆN, NGẮN GỌN, DỄ HIỂU (4–6 gạch đầu dòng: công dụng, cách dùng/liều dùng, thời điểm uống, lưu ý quan trọng).
+                2. Nếu ảnh mờ không đọc chắc chắn tên/con số, nói rõ phần bị mờ và nhắc kiểm tra lại — tuyệt đối không bịa số liệu.
+                3. Đối chiếu hồ sơ dị ứng & thuốc đang uống bên dưới (cảnh báo ngay nếu thấy tương tác hoặc trùng hoạt chất).
+                4. Ghi ngắn gọn 1 dòng lưu ý tham khảo y khoa.
 
                 $profileSummary
                 Thuốc đang đặt lịch nhắc:
@@ -581,11 +591,12 @@ class GeminiRepository(
                     })
                 })
                 put("contents", buildJsonArray {
-                    chatHistory.takeLast(10).forEach { msg ->
+                    chatHistory.takeLast(6).forEach { msg ->
+                        val condensed = if (msg.isUser) msg.text else msg.text.take(360)
                         add(buildJsonObject {
                             put("role", if (msg.isUser) "user" else "model")
                             put("parts", buildJsonArray {
-                                add(buildJsonObject { put("text", msg.text) })
+                                add(buildJsonObject { put("text", condensed) })
                             })
                         })
                     }
@@ -604,6 +615,7 @@ class GeminiRepository(
                 })
                 put("generationConfig", buildJsonObject {
                     put("temperature", 0.3)
+                    put("maxOutputTokens", 850)
                 })
             }
 
@@ -611,7 +623,8 @@ class GeminiRepository(
                 preferredModel = modelName,
                 endpoint = endpoint,
                 requestJson = root.toString(),
-                onModelAutoSwitched = onModelAutoSwitched
+                onModelAutoSwitched = onModelAutoSwitched,
+                fastChatMode = true
             )
             extractCandidateText(responseBody)
         }
@@ -770,13 +783,15 @@ class GeminiRepository(
                 })
                 put("generationConfig", buildJsonObject {
                     put("temperature", 0.1)
+                    put("maxOutputTokens", 250)
                 })
             }
             val responseBody = executeGenerateContentWithAutoFallback(
                 preferredModel = modelName,
                 endpoint = endpoint,
                 requestJson = root.toString(),
-                onModelAutoSwitched = onModelAutoSwitched
+                onModelAutoSwitched = onModelAutoSwitched,
+                fastChatMode = true
             )
             extractCandidateText(responseBody).trim()
         }.also {
@@ -893,16 +908,23 @@ class GeminiRepository(
         }
     }
 
+    internal enum class FastThinkingMode {
+        MINIMAL_LEVEL,
+        ZERO_BUDGET,
+        NONE
+    }
+
     private fun executeGenerateContentWithAutoFallback(
         preferredModel: String,
         endpoint: GeminiEndpointConfig,
         requestJson: String,
-        onModelAutoSwitched: ((String) -> Unit)?
+        onModelAutoSwitched: ((String) -> Unit)?,
+        fastChatMode: Boolean = false
     ): String {
         val primary = normalizeModelId(preferredModel).ifEmpty { AppSettings.DEFAULT_GEMINI_MODEL }
         val baseRoutes = endpoint.orderedRoutes()
-        val routes = if (baseRoutes.size == 2 && System.currentTimeMillis() < preferProxyUntilMs) {
-            listOf(true, false)
+        val routes = if (baseRoutes.size == 2 && System.currentTimeMillis() < preferDirectUntilMs) {
+            listOf(false, true)
         } else {
             baseRoutes
         }
@@ -920,10 +942,11 @@ class GeminiRepository(
                     endpoint = endpoint,
                     useProxyRoute = useProxyRoute,
                     requestJson = requestJson,
-                    onModelAutoSwitched = onModelAutoSwitched
+                    onModelAutoSwitched = onModelAutoSwitched,
+                    fastChatMode = fastChatMode
                 )
-                if (useProxyRoute && routeIdx > 0) {
-                    preferProxyUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L
+                if (!useProxyRoute && routeIdx > 0) {
+                    preferDirectUntilMs = System.currentTimeMillis() + 30L * 60L * 1000L
                 }
                 return body
             } catch (httpErr: GeminiHttpException) {
@@ -941,14 +964,15 @@ class GeminiRepository(
                 runCatching { httpClient.connectionPool.evictAll() }
                 if (routeIdx == routes.lastIndex) {
                     // One quick retry on the last available route for transient DNS/timeout hiccups
-                    runCatching { Thread.sleep(600) }
+                    runCatching { Thread.sleep(500) }
                     try {
                         return executeOnRouteWithModelFallback(
                             primary = primary,
                             endpoint = endpoint,
                             useProxyRoute = useProxyRoute,
                             requestJson = requestJson,
-                            onModelAutoSwitched = onModelAutoSwitched
+                            onModelAutoSwitched = onModelAutoSwitched,
+                            fastChatMode = fastChatMode
                         )
                     } catch (retryHttp: GeminiHttpException) {
                         throw IllegalStateException(
@@ -974,9 +998,10 @@ class GeminiRepository(
         endpoint: GeminiEndpointConfig,
         useProxyRoute: Boolean,
         requestJson: String,
-        onModelAutoSwitched: ((String) -> Unit)?
+        onModelAutoSwitched: ((String) -> Unit)?,
+        fastChatMode: Boolean
     ): String {
-        val firstAttempt = postGenerateContent(primary, endpoint, useProxyRoute, requestJson)
+        val firstAttempt = postGenerateContentSmart(primary, endpoint, useProxyRoute, requestJson, fastChatMode)
         if (firstAttempt.isSuccess) return firstAttempt.body
 
         val isRetriableOverload = firstAttempt.code == 503 || firstAttempt.code == 429 || firstAttempt.code == 500
@@ -984,17 +1009,17 @@ class GeminiRepository(
 
         if (isModelNotFound || isRetriableOverload) {
             if (isRetriableOverload) {
-                runCatching { Thread.sleep(500) }
-                val quickRetry = postGenerateContent(primary, endpoint, useProxyRoute, requestJson)
+                runCatching { Thread.sleep(400) }
+                val quickRetry = postGenerateContentSmart(primary, endpoint, useProxyRoute, requestJson, fastChatMode)
                 if (quickRetry.isSuccess) return quickRetry.body
             }
 
             val discovered = if (isModelNotFound) discoverAvailableGeminiModels(endpoint, useProxyRoute) else emptyList()
             val fallbackCandidates = (discovered + listOf(
                 "gemini-4-hydrogen",
+                "gemini-3.5-flash-lite",
                 "gemini-3.8-flash",
                 "gemini-4-neon",
-                "gemini-3.5-flash-lite",
                 "gemini-4-argon",
                 "gemini-flash-latest"
             ))
@@ -1004,7 +1029,7 @@ class GeminiRepository(
 
             var lastError = firstAttempt
             for (candidate in fallbackCandidates.take(5)) {
-                val retry = postGenerateContent(candidate, endpoint, useProxyRoute, requestJson)
+                val retry = postGenerateContentSmart(candidate, endpoint, useProxyRoute, requestJson, fastChatMode)
                 if (retry.isSuccess) {
                     if (isModelNotFound) {
                         onModelAutoSwitched?.invoke(candidate)
@@ -1018,6 +1043,52 @@ class GeminiRepository(
         }
 
         throw GeminiHttpException(firstAttempt)
+    }
+
+    /**
+     * In fast interactive chat mode, asks thinking models to use minimal/zero hidden reasoning
+     * so answers return in ~2–5 seconds instead of waiting 20–40 seconds on hidden thoughts.
+     * Automatically steps down & caches the supported thinkingConfig mode if a model rejects it (HTTP 400).
+     */
+    private fun postGenerateContentSmart(
+        modelId: String,
+        endpoint: GeminiEndpointConfig,
+        useProxyRoute: Boolean,
+        requestJson: String,
+        fastChatMode: Boolean
+    ): RawApiAttempt {
+        if (!fastChatMode) {
+            return postGenerateContent(modelId, endpoint, useProxyRoute, requestJson)
+        }
+
+        val cached = modelFastThinkingCache[modelId]
+        val modesToTry = if (cached != null) {
+            listOf(cached)
+        } else if (modelId.startsWith("gemini-2.5")) {
+            listOf(FastThinkingMode.ZERO_BUDGET, FastThinkingMode.NONE)
+        } else {
+            listOf(FastThinkingMode.MINIMAL_LEVEL, FastThinkingMode.ZERO_BUDGET, FastThinkingMode.NONE)
+        }
+
+        var lastAttempt: RawApiAttempt? = null
+        for (mode in modesToTry) {
+            val payload = injectFastThinkingConfig(requestJson, mode)
+            val attempt = postGenerateContent(modelId, endpoint, useProxyRoute, payload)
+            if (attempt.isSuccess) {
+                modelFastThinkingCache[modelId] = mode
+                return attempt
+            }
+            lastAttempt = attempt
+            val isThinkingParamRejected = attempt.code == 400 && mode != FastThinkingMode.NONE && (
+                attempt.body.contains("thinking", ignoreCase = true) ||
+                    attempt.body.contains("Unknown name", ignoreCase = true) ||
+                    attempt.body.contains("Invalid JSON", ignoreCase = true)
+                )
+            if (!isThinkingParamRejected) {
+                return attempt
+            }
+        }
+        return lastAttempt ?: postGenerateContent(modelId, endpoint, useProxyRoute, requestJson)
     }
 
     private data class RawApiAttempt(
@@ -1398,6 +1469,34 @@ class GeminiRepository(
     }
 
     companion object {
+        private val companionJson = Json { ignoreUnknownKeys = true }
+
+        internal fun injectFastThinkingConfig(requestJson: String, mode: FastThinkingMode): String {
+            if (mode == FastThinkingMode.NONE) return requestJson
+            return runCatching {
+                val rootObj = companionJson.parseToJsonElement(requestJson).jsonObject
+                val existingGenCfg = rootObj["generationConfig"]?.jsonObject
+                val thinkingObj = when (mode) {
+                    FastThinkingMode.MINIMAL_LEVEL -> buildJsonObject { put("thinkingLevel", "minimal") }
+                    FastThinkingMode.ZERO_BUDGET -> buildJsonObject { put("thinkingBudget", 0) }
+                    FastThinkingMode.NONE -> return requestJson
+                }
+                val mergedGenCfg = buildJsonObject {
+                    existingGenCfg?.forEach { (k, v) -> put(k, v) }
+                    put("thinkingConfig", thinkingObj)
+                }
+                val mergedRoot = buildJsonObject {
+                    rootObj.forEach { (k, v) ->
+                        if (k == "generationConfig") put(k, mergedGenCfg) else put(k, v)
+                    }
+                    if (!rootObj.containsKey("generationConfig")) {
+                        put("generationConfig", mergedGenCfg)
+                    }
+                }
+                mergedRoot.toString()
+            }.getOrDefault(requestJson)
+        }
+
         internal fun formatNetworkError(err: Throwable?): String {
             return when (err) {
                 is UnknownHostException ->

@@ -190,9 +190,15 @@ class LocalMedicalStore(private val context: Context) {
             savedModel == "gemini-2.5-flash" || savedModel == "gemini-2.0-flash" -> AppSettings.DEFAULT_GEMINI_MODEL
             else -> savedModel
         }
+        val resolvedProxyUrl = savedProxyUrl.ifEmpty { BuildConfig.GEMINI_PROXY_URL }
+        val resolvedGeminiKey = if (resolvedProxyUrl.isNotEmpty()) {
+            savedGeminiKey
+        } else {
+            savedGeminiKey.ifEmpty { BuildConfig.GEMINI_API_KEY }
+        }
         return AppSettings(
-            geminiApiKey = savedGeminiKey.ifEmpty { BuildConfig.GEMINI_API_KEY },
-            geminiProxyUrl = savedProxyUrl.ifEmpty { BuildConfig.GEMINI_PROXY_URL },
+            geminiApiKey = resolvedGeminiKey,
+            geminiProxyUrl = resolvedProxyUrl,
             geminiProxyToken = savedProxyToken.ifEmpty { BuildConfig.GEMINI_PROXY_TOKEN },
             geminiModel = resolvedModel,
             githubOtaRepo = savedGithubRepo.ifEmpty { BuildConfig.GITHUB_OTA_REPO },

@@ -16,6 +16,8 @@ import android.speech.SpeechRecognizer
 class InAppSpeechDictator(private val context: Context) {
     private var speechRecognizer: SpeechRecognizer? = null
     private var isActive = false
+    @Volatile
+    private var sessionToken: Int = 0
 
     fun isAvailable(): Boolean = runCatching {
         SpeechRecognizer.isRecognitionAvailable(context)
@@ -34,6 +36,7 @@ class InAppSpeechDictator(private val context: Context) {
         }
 
         stopAndRelease()
+        val myToken = ++sessionToken
 
         val prefix = baseText.trimEnd()
         val recognizer = runCatching {
@@ -46,6 +49,7 @@ class InAppSpeechDictator(private val context: Context) {
 
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                if (myToken != sessionToken) return
                 isActive = true
                 onListeningChanged(true)
             }
@@ -55,11 +59,13 @@ class InAppSpeechDictator(private val context: Context) {
             override fun onBufferReceived(buffer: ByteArray?) = Unit
 
             override fun onEndOfSpeech() {
+                if (myToken != sessionToken) return
                 isActive = false
                 onListeningChanged(false)
             }
 
             override fun onError(error: Int) {
+                if (myToken != sessionToken) return
                 isActive = false
                 onListeningChanged(false)
                 when (error) {
@@ -85,6 +91,7 @@ class InAppSpeechDictator(private val context: Context) {
             }
 
             override fun onResults(results: Bundle?) {
+                if (myToken != sessionToken) return
                 isActive = false
                 onListeningChanged(false)
                 val spoken = results
@@ -98,6 +105,7 @@ class InAppSpeechDictator(private val context: Context) {
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (myToken != sessionToken) return
                 val partial = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
@@ -125,9 +133,11 @@ class InAppSpeechDictator(private val context: Context) {
             onListeningChanged(true)
             recognizer.startListening(intent)
         }.onFailure {
-            isActive = false
-            onListeningChanged(false)
-            onFallbackNeeded()
+            if (myToken == sessionToken) {
+                isActive = false
+                onListeningChanged(false)
+                onFallbackNeeded()
+            }
         }
     }
 
@@ -139,7 +149,24 @@ class InAppSpeechDictator(private val context: Context) {
         }
     }
 
+    /**
+     * Immediately invalidates the active dictation session so no late onResults/onPartialResults
+     * callback can ever repopulate the chat input after the user presses Send.
+     */
+    fun cancelAndDiscard(onListeningChanged: (Boolean) -> Unit) {
+        sessionToken++
+        isActive = false
+        onListeningChanged(false)
+        val rec = speechRecognizer
+        speechRecognizer = null
+        if (rec != null) {
+            runCatching { rec.cancel() }
+            runCatching { rec.destroy() }
+        }
+    }
+
     fun stopAndRelease() {
+        sessionToken++
         isActive = false
         val rec = speechRecognizer
         speechRecognizer = null

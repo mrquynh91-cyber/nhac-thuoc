@@ -193,6 +193,7 @@ fun AiChatScreen(
     var isFallbackRecording by remember { mutableStateOf(false) }
     var isTranscribingFallback by remember { mutableStateOf(false) }
     var fallbackSeconds by remember { mutableIntStateOf(0) }
+    var inputGeneration by remember { mutableIntStateOf(0) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -210,12 +211,15 @@ fun AiChatScreen(
 
     fun finishFallbackRecordingIntoInput() {
         isFallbackRecording = false
+        val gen = inputGeneration
         val file = fallbackRecorder.stopAndGetFile()
         if (file != null) {
             isTranscribingFallback = true
             onTranscribeVoiceToText(file) { transcript ->
                 isTranscribingFallback = false
-                appendSpokenIntoInput(transcript)
+                if (gen == inputGeneration) {
+                    appendSpokenIntoInput(transcript)
+                }
             }
         } else {
             onShowMessage("Chưa nghe rõ giọng nói, hãy bấm Micro và nói rõ hơn nhé.")
@@ -247,9 +251,14 @@ fun AiChatScreen(
     }
 
     fun startLiveDictation() {
+        val gen = inputGeneration
         speechDictator.startListening(
             baseText = inputText,
-            onTextChanged = { updated -> inputText = updated },
+            onTextChanged = { updated ->
+                if (gen == inputGeneration) {
+                    inputText = updated
+                }
+            },
             onListeningChanged = { active -> isDictating = active },
             onInfoMessage = { msg -> onShowMessage(msg) },
             onFallbackNeeded = { startFallbackRecording() }
@@ -539,6 +548,14 @@ fun AiChatScreen(
 
             if (isReplying) {
                 item {
+                    var elapsedSec by remember { mutableIntStateOf(0) }
+                    LaunchedEffect(Unit) {
+                        elapsedSec = 0
+                        while (true) {
+                            delay(1000L)
+                            elapsedSec++
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(vertical = 4.dp)
@@ -550,7 +567,11 @@ fun AiChatScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "Gemini AI ($geminiModel) đang trả lời...",
+                            text = if (elapsedSec > 0) {
+                                "Gemini AI ($geminiModel) đang trả lời... (${elapsedSec}s)"
+                            } else {
+                                "Gemini AI ($geminiModel) đang trả lời..."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MutedText
                         )
@@ -801,17 +822,23 @@ fun AiChatScreen(
                     }
                     FilledTonalIconButton(
                         onClick = {
-                            if (isDictating) speechDictator.stopListening { isDictating = it }
+                            inputGeneration++
+                            speechDictator.cancelAndDiscard { isDictating = it }
+                            if (isFallbackRecording) {
+                                fallbackRecorder.stopAndDiscard()
+                                isFallbackRecording = false
+                            }
+                            val textToSend = inputText
                             val attachedUri = pendingImageUri
                             if (attachedUri != null) {
                                 keyboardController?.hide()
-                                onSendImage(attachedUri, inputText, focusedRecordId)
                                 pendingImageUri = null
                                 inputText = ""
-                            } else if (inputText.isNotBlank()) {
+                                onSendImage(attachedUri, textToSend, focusedRecordId)
+                            } else if (textToSend.isNotBlank()) {
                                 keyboardController?.hide()
-                                onSendMessage(inputText, focusedRecordId)
                                 inputText = ""
+                                onSendMessage(textToSend, focusedRecordId)
                             }
                         },
                         enabled = (inputText.isNotBlank() || pendingImageUri != null) && !isReplying && !isTranscribingFallback

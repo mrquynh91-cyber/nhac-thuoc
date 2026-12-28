@@ -576,6 +576,7 @@ fun RecordDetailScreen(
     var isFallbackRecording by remember { mutableStateOf(false) }
     var isTranscribingFallback by remember { mutableStateOf(false) }
     var fallbackSeconds by remember { mutableIntStateOf(0) }
+    var chatInputGeneration by remember { mutableIntStateOf(0) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -593,12 +594,15 @@ fun RecordDetailScreen(
 
     fun finishFallbackRecordingIntoChatInput() {
         isFallbackRecording = false
+        val gen = chatInputGeneration
         val file = fallbackRecorder.stopAndGetFile()
         if (file != null) {
             isTranscribingFallback = true
             onTranscribeVoiceToText(file) { transcript ->
                 isTranscribingFallback = false
-                appendSpokenIntoChatInput(transcript)
+                if (gen == chatInputGeneration) {
+                    appendSpokenIntoChatInput(transcript)
+                }
             }
         } else {
             onShowMessage("Chưa nghe rõ giọng nói, hãy bấm Micro và nói rõ hơn nhé.")
@@ -628,9 +632,14 @@ fun RecordDetailScreen(
     }
 
     fun startLiveDictation() {
+        val gen = chatInputGeneration
         speechDictator.startListening(
             baseText = chatInput,
-            onTextChanged = { updated -> chatInput = updated },
+            onTextChanged = { updated ->
+                if (gen == chatInputGeneration) {
+                    chatInput = updated
+                }
+            },
             onListeningChanged = { active -> isDictating = active },
             onInfoMessage = { msg -> onShowMessage(msg) },
             onFallbackNeeded = { startFallbackRecording() }
@@ -828,11 +837,17 @@ fun RecordDetailScreen(
                         }
                         FilledTonalIconButton(
                             onClick = {
-                                if (isDictating) speechDictator.stopListening { isDictating = it }
-                                if (chatInput.isNotBlank()) {
+                                chatInputGeneration++
+                                speechDictator.cancelAndDiscard { isDictating = it }
+                                if (isFallbackRecording) {
+                                    fallbackRecorder.stopAndDiscard()
+                                    isFallbackRecording = false
+                                }
+                                val textToSend = chatInput
+                                if (textToSend.isNotBlank()) {
                                     keyboardController?.hide()
-                                    onSendChatQuestion(chatInput)
                                     chatInput = ""
+                                    onSendChatQuestion(textToSend)
                                 }
                             },
                             enabled = chatInput.isNotBlank() && !isChatReplying && !isTranscribingFallback
