@@ -951,8 +951,10 @@ class GeminiRepository(
                 return body
             } catch (httpErr: GeminiHttpException) {
                 lastHttpAttempt = httpErr.attempt
+                val isGeoBlocked = httpErr.attempt.code == 400 &&
+                    httpErr.attempt.body.contains("location is not supported", ignoreCase = true)
                 val canFailoverRoute = routeIdx < routes.lastIndex &&
-                    (httpErr.attempt.code == 429 || httpErr.attempt.code == 503 || httpErr.attempt.code == 500 || httpErr.attempt.code == 403 || httpErr.attempt.code == 401)
+                    (isGeoBlocked || httpErr.attempt.code == 429 || httpErr.attempt.code == 503 || httpErr.attempt.code == 500 || httpErr.attempt.code == 403 || httpErr.attempt.code == 401)
                 if (!canFailoverRoute) {
                     throw IllegalStateException(
                         parseGeminiError(httpErr.attempt.code, httpErr.attempt.body, httpErr.attempt.model)
@@ -1459,12 +1461,19 @@ class GeminiRepository(
             obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
         }.getOrNull()
 
-        return when (code) {
-            400, 401, 403 -> "Gemini API Key không hợp lệ hoặc chưa được cấp quyền ($code). ${serverMsg.orEmpty()}"
-            404 -> "Model '$modelId' không khả dụng (404) kể cả sau khi tự thử đổi model. Chi tiết Google: ${serverMsg ?: body.take(180)}"
-            429 -> "Gemini API đã vượt hạn mức tạm thời (429). Vui lòng thử lại sau ít phút."
-            503 -> "Máy chủ Gemini đang quá tải tạm thời (503) sau khi đã tự động chuyển model dự phòng. Bạn vui lòng bấm gửi lại sau vài giây nhé."
-            else -> "Lỗi gọi Gemini API ($code - $modelId): ${serverMsg ?: body.take(200)}"
+        return when {
+            code == 400 && (serverMsg.orEmpty() + body).contains("location is not supported", ignoreCase = true) ->
+                "Khu vực mạng hiện tại chưa được Google Gemini hỗ trợ (400). Nếu bạn đang bật VPN/Proxy vùng Hồng Kông hoặc Trung Quốc hãy tắt đi rồi thử lại nhé."
+            code == 400 || code == 401 || code == 403 ->
+                "Gemini API Key không hợp lệ hoặc chưa được cấp quyền ($code). ${serverMsg.orEmpty()}"
+            code == 404 ->
+                "Model '$modelId' không khả dụng (404) kể cả sau khi tự thử đổi model. Chi tiết Google: ${serverMsg ?: body.take(180)}"
+            code == 429 ->
+                "Gemini API đã vượt hạn mức tạm thời (429). Vui lòng thử lại sau ít phút."
+            code == 503 ->
+                "Máy chủ Gemini đang quá tải tạm thời (503) sau khi đã tự động chuyển model dự phòng. Bạn vui lòng bấm gửi lại sau vài giây nhé."
+            else ->
+                "Lỗi gọi Gemini API ($code - $modelId): ${serverMsg ?: body.take(200)}"
         }
     }
 
